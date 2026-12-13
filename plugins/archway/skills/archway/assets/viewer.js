@@ -316,7 +316,7 @@ function draw(res, edges) {
     const ln = el("path", {class: "ln", d, stroke: col, "marker-end": marker(col)}, g);
     const hit = el("path", {class: "hit", d}, g);
     hit.addEventListener("click", ev => { ev.stopPropagation(); select({type: "edge", key: e.key}); });
-    hit.addEventListener("mousemove", ev => tip(ev, `<b>${e.flows.map(f => f.id).join(", ")}</b> ${nodes[e.from]?.name} → ${nodes[e.to]?.name}<br>${e.flows.map(f => `${f.protocol || ""} · ${f.sync === false ? "async" : "sync"} · ${f.auth || "no auth"}`).join("<br>")}`));
+    hit.addEventListener("mousemove", ev => tip(ev, `${e.flows.map(f => f.id).join(", ")}  ${nodes[e.from]?.name} → ${nodes[e.to]?.name}`, e.flows.map(f => `${f.protocol || ""} · ${f.sync === false ? "async" : "sync"} · ${f.auth || "no auth"}`)));
     hit.addEventListener("mouseleave", () => tip());
     // labels
     { let best = 0, bi = 0; for (let i = 1; i < pts.length; i++) { const L2 = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); if (L2 > best) { best = L2; bi = i; } }
@@ -376,7 +376,13 @@ function drawNode(gN, id, n, place) {
   }
   g.addEventListener("click", ev => { ev.stopPropagation(); if (state.failMode && !d._actor) { toggleFail(id); return; } select({type: "node", id}); });
   g.addEventListener("dblclick", ev => { ev.stopPropagation(); if (kids[id]) { state.expanded.add(id); relayout(); } });
-  g.addEventListener("mousemove", ev => tip(ev, `<b>${d.name || id}</b><br>${d._actor ? (d.type || "actor") : `${d.kind || ""} · ${d.layer || ""}`}${d.tech ? "<br>" + d.tech : ""}${d.responsibility ? "<br><i>" + d.responsibility + "</i>" : ""}`));
+  g.addEventListener("mousemove", ev => tip(ev, d.name || id, [d._actor ? (d.type || "actor") : `${d.kind || ""} · ${d.layer || ""}`, d.tech], d.responsibility));
+  // keyboard access: Tab to a component, Enter/Space to select, + to drill in
+  g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", `${d.name || id}, ${d._actor ? "actor" : d.kind || "component"}`);
+  g.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); g.dispatchEvent(new MouseEvent("click", {bubbles: true})); }
+    else if (ev.key === "+" && kids[id]) { state.expanded.add(id); relayout(); }
+  });
   g.addEventListener("mouseleave", () => tip());
   nodeEls[id] = g;
 }
@@ -420,11 +426,11 @@ function focusNode(id) {
 // ---------- panel ----------
 const H = (tag, attrs = {}, ...children) => {
   const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) { if (v == null) continue; if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (k === "html") e.innerHTML = v; else e.setAttribute(k, v); }
+  for (const [k, v] of Object.entries(attrs || {})) { if (v == null) continue; if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v); }
   for (const c of children.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
   return e;
 };
-const link = (txt, fn) => H("a", {class: "lnk", onclick: fn}, txt);
+const link = (txt, fn) => H("a", {class: "lnk", role: "button", tabindex: "0", onclick: fn, onkeydown: ev => { if (ev.key === "Enter") fn(ev); }}, txt);
 const nlink = id => link(nodes[id]?.name || id, () => focusNode(id));
 const kv = rows => H("dl", {class: "kv"}, ...rows.filter(r => r[1] != null && r[1] !== "" && !(Array.isArray(r[1]) && !r[1].length)).flatMap(([k, v]) => [H("dt", {}, k), H("dd", {}, ...(Array.isArray(v) ? v.flatMap((x, i) => i ? [", ", x] : [x]) : [v]))]));
 const pill = (txt, cls = "") => H("span", {class: "pill " + cls}, txt);
@@ -554,7 +560,7 @@ function failurePanel() {
 
 // ---------- journeys ----------
 let _scs = null;
-function traceFrom(start) {
+function traceFrom(start, register = true) {
   const seen = new Set([start]), q = [start], steps = [];
   while (q.length && steps.length < 14) {
     const cur = q.shift();
@@ -562,12 +568,16 @@ function traceFrom(start) {
     for (const f of out) { if (steps.some(s => s.flow === f.id)) continue; steps.push({flow: f.id, note: f.description || ""}); if (!seen.has(f.to)) { seen.add(f.to); q.push(f.to); } if (steps.length >= 14) break; }
   }
   const sc = {id: "trace:" + start, title: `Trace from ${nodes[start]?.name || start}`, steps, auto: true};
-  _scs = [...scenarios().filter(s => s.id !== sc.id), sc]; return sc;
+  if (register) {
+    _scs = [...scenarios().filter(s => s.id !== sc.id), sc];
+    const sel = $("#scSel"); if (sel && ![...sel.options].some(o => o.value === sc.id)) sel.append(H("option", {value: sc.id}, sc.title));
+  }
+  return sc;
 }
 function scenarios() {
   if (_scs) return _scs;
   const given = (DATA.scenarios || []).map(s => ({...s, steps: (s.steps || []).map(x => typeof x === "string" ? {flow: x} : x).filter(x => flowById[x.flow])}));
-  _scs = given.length ? given : Object.keys(actors).map(a => traceFrom(a)).filter(s => s.steps.length);
+  _scs = given.length ? given : Object.keys(actors).map(a => traceFrom(a, false)).filter(s => s.steps.length);
   return _scs;
 }
 function edgeFor(fid) { const f = flowById[fid]; if (!f) return null; const a = rep(f.from), b = rep(f.to); return edgeObjs.find(o => o.e.from === a && o.e.to === b) || edgeObjs.find(o => o.e.from === b && o.e.to === a) || null; }
@@ -678,7 +688,12 @@ svg.addEventListener("pointerup", ev => { if (drag && !drag.moved && !state.scen
 
 // ---------- tooltip ----------
 const tipEl = $("#tip");
-function tip(ev, html) { if (!ev) { tipEl.style.display = "none"; return; } tipEl.innerHTML = html; tipEl.style.display = "block"; tipEl.style.left = Math.min(innerWidth - 290, ev.clientX + 14) + "px"; tipEl.style.top = ev.clientY + 14 + "px"; }
+// Tooltip content is always built from text nodes: model text is never parsed as HTML.
+function tip(ev, title, lines = [], note) {
+  if (!ev) { tipEl.style.display = "none"; return; }
+  tipEl.replaceChildren(H("b", {}, title), ...lines.filter(Boolean).flatMap(l => [H("br"), l]), ...(note ? [H("br"), H("i", {}, note)] : []));
+  tipEl.style.display = "block"; tipEl.style.left = Math.min(innerWidth - 290, ev.clientX + 14) + "px"; tipEl.style.top = ev.clientY + 14 + "px";
+}
 
 // ---------- legend ----------
 function renderLegend() {
@@ -743,7 +758,7 @@ function buildToolbar() {
     else if (e.key === "ArrowRight" && state.scenario) stepScenario(1);
     else if (e.key === "ArrowLeft" && state.scenario) stepScenario(-1);
   });
-  addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(fitView, 150); });
+  addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(updateMini, 150); });
   syncToolbar();
 }
 
@@ -752,7 +767,7 @@ let docDone = false;
 async function renderDocDiagrams() {
   if (docDone) return; docDone = true;
   try {
-    const m = (await import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")).default;
+    const m = (await import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")).default;
     m.initialize({startOnLoad: false, securityLevel: "strict", theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default"});
     await m.run({querySelector: "#doc pre.mermaid"});
   } catch (e) { console.warn("Mermaid unavailable; diagram sources shown as text", e); }
@@ -760,6 +775,7 @@ async function renderDocDiagrams() {
 
 // ---------- export ----------
 function exportSvg() {
+  if (!lastGraph) return;
   const clone = svg.cloneNode(true); const src = svg.querySelectorAll("*"), dst = clone.querySelectorAll("*");
   const props = ["fill", "stroke", "stroke-width", "stroke-dasharray", "opacity", "font-size", "font-weight", "font-family", "display"];
   src.forEach((s, i) => { const cs = getComputedStyle(s); props.forEach(p => dst[i].style.setProperty(p, cs.getPropertyValue(p))); dst[i].style.removeProperty("transition"); });

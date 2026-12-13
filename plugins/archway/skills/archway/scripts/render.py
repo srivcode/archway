@@ -457,6 +457,7 @@ def md_body(md):
 
 ASSETS = HERE.parent / "assets"
 ELK_CDN = "https://cdn.jsdelivr.net/npm/elkjs@0.12.2/lib/elk.bundled.js"
+ELK_SRI = "sha384-G7RH8ez7kpffN3O+tRxwnt/61VCdW5K2Ul6vdYDqeTaTn4qE2hfnIQhqVgjN6eXJ"  # pinned file hash
 
 
 def build_view(m, data, report, level):
@@ -473,14 +474,16 @@ def build_view(m, data, report, level):
 
 def page(m, data, report, level, md, title, live=False, elk_path=None):
     view = build_view(m, data, report, level)
-    payload = json.dumps(view, default=str).replace("</", "<\\/")
+    # Escape <, > and & so no model text can end the script block or open a comment/CDATA state.
+    payload = (json.dumps(view, default=str)
+               .replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e"))
     css = (ASSETS / "viewer.css").read_text(encoding="utf-8")
     js = (ASSETS / "viewer.js").read_text(encoding="utf-8")
     if elk_path:
         elk = Path(elk_path).read_text(encoding="utf-8").replace("</script", "<\\/script")
         elk_tag = f"<script>{elk}</script>"
     else:
-        elk_tag = f'<script src="{ELK_CDN}"></script>'
+        elk_tag = f'<script src="{ELK_CDN}" integrity="{ELK_SRI}" crossorigin="anonymous"></script>'
     meta = data.get("meta") or {}
     ok = not report.errors
     gate = (f'<span class="chip {"ok" if ok else "bad"}">{"✔" if ok else "✖"} {level.upper()} gate · '
@@ -546,7 +549,8 @@ def main():
     m = Model(data, base)
     md = build_markdown(m, report, level, Path(args.baseline).name if args.baseline else None)
 
-    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     (out / "ARCHITECTURE.md").write_text(md, encoding="utf-8")
     title = args.title or f"{(data.get('meta') or {}).get('name', 'Architecture')} — Architecture"
     (out / "architecture.html").write_text(page(m, data, report, level, md, title, args.live, args.elk),

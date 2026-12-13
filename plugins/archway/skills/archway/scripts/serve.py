@@ -112,6 +112,9 @@ def main():
     ap.add_argument("--level", choices=["hla", "lld"])
     ap.add_argument("--elk", help="inline a local elk.bundled.js (offline use)")
     args = ap.parse_args()
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"Warning: serving on {args.host} exposes the architecture (and its threat model) to your network, "
+              "with no authentication.", flush=True)
     Path(args.out).mkdir(parents=True, exist_ok=True)
     render(args)
     threading.Thread(target=watch, args=(args,), daemon=True).start()

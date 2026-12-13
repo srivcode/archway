@@ -92,6 +92,15 @@ def test_evidence_drift(tmp_path):
     (tmp_path / "svc" / "pom.xml").write_text("<project/>")
     m = {"components": [{"id": "a", "evidence": ["svc/pom.xml"]}, {"id": "b", "evidence": ["gone/**/*.java"]}]}
     assert check_evidence(m, tmp_path) == [("b", "gone/**/*.java")]
+    outside = {"components": [{"id": "c", "evidence": ["../../etc/passwd"]}]}
+    assert check_evidence(outside, tmp_path)[0][0] == "c"
+
+
+def test_payload_has_no_raw_angle_brackets(tmp_path):
+    out = render(tmp_path)
+    html = (out / "architecture.html").read_text()
+    payload = re.search(r'id="model-data">(.*?)</script>', html, re.S).group(1)
+    assert "<" not in payload and ">" not in payload
 
 
 # ---------- renderer ----------

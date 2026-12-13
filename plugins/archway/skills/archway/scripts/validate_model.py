@@ -59,11 +59,14 @@ def check_evidence(model, repo):
     """Living-architecture drift check: every cited evidence path must still exist in the repo."""
     import glob
     out = []
-    root = Path(repo)
+    root = Path(repo).resolve()
     for c in model.get("components") or []:
         for ev in c.get("evidence") or []:
             rel = str(ev).split("#")[0].split(":")[0].strip()
             if not rel:
+                continue
+            if Path(rel).is_absolute() or ".." in Path(rel).parts:
+                out.append((c.get("id", "?"), rel + " (must be a path inside the repo)"))
                 continue
             hits = glob.glob(str(root / rel), recursive=True) if any(ch in rel for ch in "*?[") else \
                 ([rel] if (root / rel).exists() else [])
@@ -86,7 +89,6 @@ def validate(model, level, repo=None):
     decisions = model.get("decisions") or []
     tests = model.get("tests") or []
     qas = {q["id"]: q for q in model.get("quality_attributes") or [] if "id" in q}
-    reqs = {q["id"]: q for q in model.get("requirements") or [] if "id" in q}
 
     # ---- ids ----
     seen = {}

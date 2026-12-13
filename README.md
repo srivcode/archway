@@ -182,7 +182,8 @@ tools/                                 build_skill.py (release package) · build
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                          # validator, renderer, packaging
+pytest -q                          # validator, renderer, packaging (+ live map tests if Playwright is installed)
+pip install playwright && python -m playwright install chromium   # optional: browser smoke tests
 python tools/build_skill.py        # dist/archway.skill
 python tools/build_site.py         # site/ (the GitHub Pages demo)
 claude plugin validate .           # marketplace + plugin manifests
