@@ -1,0 +1,24 @@
+{
+  "name": "archway",
+  "version": "1.0.0",
+  "description": "ArchWay: design professional-grade architectures and paved paths from HLA to LLD across agent/LLM, cloud, backend and frontend layers, with threat modelling, SDLC gates, traceability and an interactive, animated live architecture map.",
+  "author": {
+    "name": "Harshit Srivastav",
+    "url": "https://github.com/srivcode"
+  },
+  "homepage": "https://github.com/srivcode/archway",
+  "repository": "https://github.com/srivcode/archway",
+  "license": "MIT",
+  "keywords": [
+    "architecture",
+    "system-design",
+    "c4",
+    "threat-modeling",
+    "paved-path",
+    "golden-path",
+    "agents",
+    "mcp",
+    "sdlc",
+    "diagrams"
+  ]
+}

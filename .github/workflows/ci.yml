@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - name: Unit tests
+        run: pytest -q
+      - name: Validate shipped models
+        run: |
+          S=plugins/archway/skills/archway/scripts
+          python $S/validate_model.py examples/support-copilot/model.yaml --level lld
+          python $S/validate_model.py examples/support-copilot/baseline-v0.3.yaml --level hla
+          python $S/validate_model.py templates/model.starter.yaml --level hla
+      - name: Build skill package
+        run: python tools/build_skill.py
+      - name: Build demo site
+        run: python tools/build_site.py
+      - if: matrix.python == '3.12'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archway
+          path: |
+            dist/archway.skill
+            site/

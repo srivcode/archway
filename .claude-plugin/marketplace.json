@@ -1,0 +1,15 @@
+{
+  "name": "srivcode",
+  "description": "Architecture and engineering plugins by Harshit Srivastav",
+  "owner": {
+    "name": "Harshit Srivastav",
+    "url": "https://github.com/srivcode"
+  },
+  "plugins": [
+    {
+      "name": "archway",
+      "source": "./plugins/archway",
+      "description": "ArchWay: architectures and paved paths from HLA to LLD with security, SDLC gates and a live, animated architecture map."
+    }
+  ]
+}

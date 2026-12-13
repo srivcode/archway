@@ -1,0 +1,101 @@
+# Starter architecture model for archway.
+# Copy to docs/architecture/model.yaml, replace the placeholders, then:
+#   python <skill>/scripts/validate_model.py model.yaml        # gate check
+#   python <skill>/scripts/serve.py model.yaml                 # live map, updates as you save
+# Full field reference: plugins/archway/skills/archway/references/model-schema.md
+
+meta:
+  name: My System
+  version: 0.1.0
+  mode: greenfield          # greenfield | as-is | delta | paved-path | review
+  level: hla                # hla | lld
+  status: draft
+  owners: [my-team]
+
+context:
+  problem: "What hurts today, and for whom?"
+  goals: ["Measurable outcome 1", "Measurable outcome 2"]
+  non_goals: ["Explicitly out of scope"]
+  constraints: ["e.g. EU data residency", "e.g. team of 4, Java + TypeScript"]
+  assumptions: ["e.g. 200 RPS peak, 3x in 12 months"]
+
+quality_attributes:
+  - {id: QA-1, rank: 1, attribute: availability, target: "99.9% monthly", measure: "SLO on API success rate"}
+  - {id: QA-2, rank: 2, attribute: performance, target: "p95 < 300 ms", measure: "k6 load test in CI"}
+  - {id: QA-3, rank: 3, attribute: security, target: "No unauthenticated access to customer data", measure: "Authz test suite + DAST"}
+
+actors:
+  - {id: user, name: User, type: person, zone: internet}
+
+zones:
+  - {id: internet, name: Public internet, trust: 0}
+  - {id: app, name: Private app network, trust: 2}
+  - {id: data, name: Data network, trust: 3}
+
+components:
+  - id: web
+    name: Web App
+    layer: frontend
+    kind: ui
+    tech: "React SPA on a CDN"
+    zone: internet
+    owner: my-team
+    responsibility: "User interface"
+  - id: api
+    name: API Service
+    layer: backend
+    kind: service
+    tech: "Java 21, Spring Boot 3"
+    zone: app
+    owner: my-team
+    responsibility: "Business logic and data ownership"
+  - id: db
+    name: Database
+    layer: data
+    kind: datastore
+    tech: "PostgreSQL 16 (managed, Multi-AZ)"
+    zone: data
+    owner: my-team
+    responsibility: "System of record"
+    data_classification: confidential
+    encryption_at_rest: "KMS"
+    backup: "PITR 7 days"
+
+flows:
+  - {id: F-01, from: user, to: web, protocol: HTTPS, auth: "OIDC (Auth Code + PKCE)", encryption: "TLS 1.3", data_classification: internal, description: "Use the app"}
+  - {id: F-02, from: web, to: api, protocol: HTTPS, auth: "Bearer JWT", encryption: "TLS 1.3", data_classification: confidential, description: "API calls"}
+  - {id: F-03, from: api, to: db, protocol: SQL, auth: "IAM DB auth", encryption: "TLS", data_classification: confidential, description: "Read/write"}
+
+threats:
+  - {id: T-01, target: F-02, category: S, description: "Stolen token reused", likelihood: medium, impact: high, controls: ["Short-lived tokens", "Audience + issuer validation"], residual: low}
+  - {id: T-02, target: api, category: E, description: "Broken object-level authorisation", likelihood: medium, impact: high, controls: ["Ownership check per request", "Authz tests"], residual: low}
+  - {id: T-03, target: F-03, category: I, description: "Data exposure from the database", likelihood: low, impact: high, controls: ["Private subnet only", "Least-privilege DB role"], residual: low}
+  - {id: T-04, target: F-01, category: D, description: "Traffic flood", likelihood: medium, impact: medium, controls: ["CDN + WAF rate limits"], residual: low}
+
+decisions:
+  - id: ADR-001
+    title: "Modular monolith first"
+    status: accepted
+    context: "Small team, domain still forming."
+    options: ["Microservices", "Modular monolith"]
+    decision: "One deployable with enforced module boundaries; extract services when a measured driver appears."
+    consequences: ["Simple ops", "Must enforce module boundaries in tests"]
+    drivers: [QA-1, QA-2]
+    affects: [api]
+
+tests:
+  - {id: TEST-01, type: load, stage: ci-nightly, verifies: [QA-2], description: "k6 at peak load"}
+  - {id: TEST-02, type: security-dast, stage: staging, verifies: [QA-3], description: "ZAP baseline scan"}
+
+scenarios:
+  - id: J-1
+    title: "User loads their data"
+    steps:
+      - {flow: F-01, note: "User signs in and opens the app"}
+      - {flow: F-02, note: "App calls the API with a short-lived token"}
+      - {flow: F-03, note: "API reads the user's records"}
+
+deployment:
+  environments: [dev, staging, prod]
+  regions: [eu-west-1]
+  topology: "Multi-AZ, single region"

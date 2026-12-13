@@ -1,0 +1,779 @@
+# Support Copilot v0.3: the architecture BEFORE the model gateway (ADR-002).
+# Used as the baseline for the delta view:  render.py model.yaml --baseline baseline-v0.3.yaml
+meta:
+  name: Support Copilot Platform
+  version: 0.3.0
+  mode: greenfield
+  level: lld
+  status: approved
+  owners:
+  - support-platform-team
+  date: 2026-12-14
+context:
+  problem: 'Support agents spend most of their time on repetitive order questions and refunds. Customers wait hours
+    for answers that the order and policy data could resolve in seconds.
+
+    '
+  goals:
+  - Resolve common order questions automatically via chat
+  - Let an AI agent draft refunds within policy, with a human approving anything that moves money
+  - Keep every customer conversation auditable
+  non_goals:
+  - Voice channel (phase 2)
+  - Replacing the existing ticketing system
+  constraints:
+  - AWS, EU regions only (GDPR data residency)
+  - Team of 5 engineers, Java and TypeScript skills
+  - Existing Orders API is the system of record and cannot be modified this quarter
+  assumptions:
+  - 20k conversations/day, peak 60 concurrent chats per second
+  - LLM provider offers an EU data-processing endpoint with zero data retention
+requirements:
+- id: FR-1
+  text: Customer can ask about order status in chat
+  priority: must
+- id: FR-2
+  text: Agent can propose a refund within policy; a human approves it
+  priority: must
+- id: FR-3
+  text: Support staff see full conversation and agent reasoning trace
+  priority: should
+quality_attributes:
+- id: QA-1
+  rank: 1
+  attribute: security
+  target: No refund executes without human approval; 0 cross-customer data leaks
+  measure: Red-team eval suite in CI + audit log review
+- id: QA-2
+  rank: 2
+  attribute: performance
+  target: First token < 2 s p95, full answer < 8 s p95
+  measure: OpenTelemetry traces, load test 60 chats/s
+- id: QA-3
+  rank: 3
+  attribute: cost
+  target: < €0.04 per resolved conversation
+  measure: Model gateway token metering, weekly FinOps report
+- id: QA-4
+  attribute: availability
+  target: 99.9% monthly for chat
+  measure: SLO on chat API success rate
+actors:
+- id: customer
+  name: Customer
+  type: person
+  zone: internet
+- id: support-staff
+  name: Support Staff
+  type: person
+  zone: corp
+zones:
+- id: internet
+  name: Public internet
+  trust: 0
+- id: edge
+  name: Edge (CDN/WAF)
+  trust: 1
+- id: corp
+  name: Corporate network (SSO)
+  trust: 1
+- id: app
+  name: Private app subnets
+  trust: 2
+- id: data
+  name: Data subnets
+  trust: 3
+- id: llm-provider
+  name: LLM provider (EU endpoint)
+  trust: 1
+- id: legacy
+  name: Existing Orders platform
+  trust: 2
+components:
+- id: chat-web
+  name: Chat Web App
+  layer: frontend
+  kind: ui
+  tech: Next.js 15 (SSR shell + streaming), served via CloudFront
+  zone: edge
+  owner: support-platform-team
+  responsibility: Customer chat UI, streaming responses, accessibility WCAG 2.2 AA
+  status: new
+  interfaces:
+  - name: /support
+    style: ui-route
+- id: console-web
+  name: Staff Console
+  layer: frontend
+  kind: ui
+  tech: React 19 SPA behind SSO
+  zone: corp
+  owner: support-platform-team
+  responsibility: Approve refunds, view conversations and agent traces
+  status: new
+  interfaces:
+  - name: /approvals
+    style: ui-route
+- id: bff
+  name: Chat BFF
+  layer: frontend
+  kind: bff
+  tech: Node 22, Fastify; httpOnly session cookies
+  zone: app
+  owner: support-platform-team
+  responsibility: Session handling, token exchange, SSE streaming to browser
+  status: new
+  interfaces:
+  - name: POST /chat/messages (SSE)
+    style: rest
+    contract: openapi/bff.yaml
+- id: conversation-svc
+  name: Conversation Service
+  layer: backend
+  kind: service
+  tech: Java 17, Spring Boot 2.7
+  zone: app
+  owner: support-platform-team
+  responsibility: Conversation lifecycle, persistence, hands turns to the agent runtime, audit events
+  status: new
+  data_classification: confidential
+  interfaces:
+  - name: POST /v1/conversations/{id}/turns
+    style: rest
+    contract: openapi/conversation.yaml
+  - name: conversation.events
+    style: event
+    contract: asyncapi/conversation.yaml
+- id: approval-svc
+  name: Approval Service
+  layer: backend
+  kind: service
+  tech: Java 21, Spring Boot 3.3
+  zone: app
+  owner: support-platform-team
+  responsibility: Holds pending refund proposals, enforces four-eyes approval, calls Orders API
+  status: new
+  data_classification: confidential
+  interfaces:
+  - name: POST /v1/approvals/{id}:approve
+    style: rest
+    contract: openapi/approval.yaml
+- id: orders-api
+  name: Orders API (existing)
+  layer: backend
+  kind: external
+  tech: Existing REST API
+  zone: legacy
+  owner: orders-team
+  responsibility: System of record for orders and refunds
+  status: existing
+- id: agent-runtime
+  name: Agent Runtime
+  layer: agent
+  kind: service
+  tech: Java 21, Spring AI; runs on ECS
+  zone: app
+  owner: support-platform-team
+  responsibility: Hosts the support agent, enforces tool policy, budgets and step limits
+  status: new
+  interfaces:
+  - name: gRPC AgentService.Run
+    style: grpc
+- id: support-agent
+  name: Support Agent
+  parent: agent-runtime
+  layer: agent
+  kind: agent
+  tech: Router → specialist prompts; max 8 tool steps
+  zone: app
+  owner: support-platform-team
+  responsibility: Understand request, retrieve policy, look up orders, draft refund proposals
+  autonomy: supervised
+  tools:
+  - order-lookup-tool
+  - policy-search-tool
+  - refund-propose-tool
+  model: Frontier model, direct SDK calls
+  status: new
+  interfaces:
+  - name: run(conversation, turn)
+    style: grpc
+- id: order-lookup-tool
+  name: order_lookup
+  parent: agent-runtime
+  layer: agent
+  kind: tool
+  tech: MCP tool; scoped to the session's customer id
+  zone: app
+  owner: support-platform-team
+  responsibility: Read order status for the authenticated customer only
+  side_effects: none
+  status: new
+  interfaces:
+  - name: order_lookup(order_id)
+    style: mcp-tool
+- id: policy-search-tool
+  name: policy_search
+  parent: agent-runtime
+  layer: agent
+  kind: tool
+  tech: MCP tool over vector store
+  zone: app
+  owner: support-platform-team
+  responsibility: Retrieve refund and shipping policy passages
+  side_effects: none
+  status: new
+  interfaces:
+  - name: policy_search(query)
+    style: mcp-tool
+- id: refund-propose-tool
+  name: refund_propose
+  parent: agent-runtime
+  layer: agent
+  kind: tool
+  tech: MCP tool → Approval Service
+  zone: app
+  owner: support-platform-team
+  responsibility: Create a refund proposal; never executes the refund
+  side_effects: reversible
+  human_approval: true
+  status: new
+  interfaces:
+  - name: refund_propose(order_id, amount, reason)
+    style: mcp-tool
+- id: llm
+  name: LLM Provider
+  layer: agent
+  kind: llm
+  tech: EU endpoint, zero data retention
+  zone: llm-provider
+  owner: vendor
+  responsibility: Model inference
+  status: existing
+- id: conv-db
+  name: Conversation DB
+  layer: data
+  kind: datastore
+  tech: Aurora PostgreSQL 16, Multi-AZ
+  zone: data
+  owner: support-platform-team
+  responsibility: Conversations, turns, proposals, audit log (append-only table)
+  data_classification: confidential
+  encryption_at_rest: KMS CMK
+  backup: PITR 7 days, daily snapshots 35 days, cross-region copy
+  status: new
+- id: policy-index
+  name: Policy Vector Index
+  layer: data
+  kind: vector-store
+  tech: pgvector in Aurora (separate schema)
+  zone: data
+  owner: support-platform-team
+  responsibility: Embedded policy documents, versioned per publish
+  data_classification: internal
+  encryption_at_rest: KMS CMK
+  backup: Rebuildable from source docs in S3
+  status: new
+- id: event-bus
+  name: Event Bus
+  layer: cloud
+  kind: queue
+  tech: Amazon EventBridge + SQS (DLQ)
+  zone: app
+  owner: support-platform-team
+  responsibility: Conversation and approval events to analytics and notifications
+  status: new
+- id: idp
+  name: Identity Provider
+  layer: cloud
+  kind: idp
+  tech: Amazon Cognito (customers), Entra ID (staff)
+  zone: edge
+  owner: identity-team
+  responsibility: Customer login and staff SSO
+  status: existing
+- id: observability
+  name: Observability Stack
+  layer: cloud
+  kind: observability
+  tech: OpenTelemetry → CloudWatch + Langfuse (LLM traces)
+  zone: app
+  owner: platform-team
+  responsibility: Traces, metrics, logs, LLM traces and eval scores
+  status: new
+flows:
+- id: F-01
+  from: customer
+  to: chat-web
+  protocol: HTTPS
+  sync: true
+  auth: Cognito OIDC (Auth Code + PKCE)
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Chat UI
+- id: F-02
+  from: chat-web
+  to: bff
+  protocol: HTTPS (SSE)
+  sync: true
+  auth: httpOnly SameSite=strict session cookie
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Send message, stream reply
+- id: F-03
+  from: bff
+  to: conversation-svc
+  protocol: HTTPS
+  sync: true
+  auth: mTLS (service mesh) + user JWT (token exchange)
+  encryption: mTLS
+  data_classification: confidential
+  description: Turn submission
+- id: F-04
+  from: conversation-svc
+  to: agent-runtime
+  protocol: gRPC
+  sync: true
+  auth: mTLS + propagated customer context
+  encryption: mTLS
+  data_classification: confidential
+  description: Run agent turn
+- id: F-07
+  from: order-lookup-tool
+  to: orders-api
+  protocol: HTTPS
+  sync: true
+  auth: OAuth2 client credentials, read-only scope
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Order lookup
+- id: F-08
+  from: policy-search-tool
+  to: policy-index
+  protocol: SQL
+  sync: true
+  auth: IAM DB auth, read-only role
+  encryption: TLS
+  data_classification: internal
+  description: Vector search
+- id: F-09
+  from: refund-propose-tool
+  to: approval-svc
+  protocol: HTTPS
+  sync: true
+  auth: mTLS + agent service identity
+  encryption: mTLS
+  data_classification: confidential
+  description: Create refund proposal
+- id: F-10
+  from: support-staff
+  to: console-web
+  protocol: HTTPS
+  sync: true
+  auth: Entra ID SSO + MFA
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Review and approve
+- id: F-11
+  from: console-web
+  to: approval-svc
+  protocol: HTTPS
+  sync: true
+  auth: OIDC access token, role=refund-approver
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Approve / reject
+- id: F-12
+  from: approval-svc
+  to: orders-api
+  protocol: HTTPS
+  sync: true
+  auth: OAuth2 client credentials, refund:write scope
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Execute approved refund (idempotency key)
+- id: F-13
+  from: conversation-svc
+  to: conv-db
+  protocol: SQL
+  sync: true
+  auth: IAM DB auth
+  encryption: TLS
+  data_classification: confidential
+  description: Persist conversation
+- id: F-14
+  from: approval-svc
+  to: conv-db
+  protocol: SQL
+  sync: true
+  auth: IAM DB auth
+  encryption: TLS
+  data_classification: confidential
+  description: Persist proposals
+- id: F-15
+  from: conversation-svc
+  to: event-bus
+  protocol: EventBridge
+  sync: false
+  auth: IAM
+  encryption: TLS
+  data_classification: internal
+  description: Outbox-relayed events
+- id: F-16
+  from: chat-web
+  to: idp
+  protocol: HTTPS
+  sync: true
+  auth: OIDC
+  encryption: TLS 1.3
+  data_classification: confidential
+  description: Login redirect
+- id: F-17
+  from: agent-runtime
+  to: observability
+  protocol: OTLP
+  sync: false
+  auth: IAM
+  encryption: TLS
+  data_classification: internal
+  description: Traces incl. LLM spans (PII-redacted)
+- id: F-05
+  from: support-agent
+  to: llm
+  protocol: HTTPS
+  sync: true
+  auth: Provider API key (env var)
+  encryption: TLS 1.2
+  data_classification: confidential
+  description: Direct model calls, no redaction or budgets
+threats:
+- id: T-01
+  target: policy-search-tool
+  category: LLM01
+  description: Indirect prompt injection via a poisoned policy document instructs the agent to approve refunds
+  likelihood: medium
+  impact: high
+  controls:
+  - Retrieved text is wrapped as untrusted data; the system prompt says it carries no authority
+  - Refund tool can only propose; humans approve (QA-1)
+  - Policy publishing pipeline requires review; documents are signed and versioned
+  residual: low
+  tests:
+  - TEST-04
+- id: T-02
+  target: support-agent
+  category: LLM06
+  description: 'Excessive agency: agent tries to act outside the customer''s own orders'
+  likelihood: medium
+  impact: high
+  controls:
+  - Tools receive customer id from the session context, never from model output
+  - order_lookup enforces ownership server-side
+  - Step limit 8, per-turn token budget
+  residual: low
+  tests:
+  - TEST-04
+- id: T-04
+  target: F-02
+  category: S
+  description: Session hijack through XSS token theft
+  likelihood: low
+  impact: high
+  controls:
+  - No tokens in browser storage; BFF httpOnly cookies
+  - Strict CSP with nonces, Trusted Types
+  residual: low
+  tests:
+  - TEST-05
+- id: T-05
+  target: F-12
+  category: T
+  description: Duplicate or tampered refund execution
+  likelihood: low
+  impact: high
+  controls:
+  - Idempotency key per proposal
+  - Amount re-validated against order at approval time
+  - Four-eyes above €500
+  residual: low
+- id: T-07
+  target: conversation-svc
+  category: R
+  description: Disputed refund with no record of who approved what
+  likelihood: low
+  impact: medium
+  controls:
+  - Append-only audit table + events with approver identity and agent trace id
+  residual: low
+- id: T-08
+  target: llm
+  category: LLM09
+  description: 'Misinformation: model states a wrong refund policy to customers'
+  likelihood: medium
+  impact: medium
+  controls:
+  - Answers must cite policy passages
+  - Groundedness eval in CI and on 5% of production traffic
+  residual: medium
+  owner: support-platform-team
+  tests:
+  - TEST-04
+- id: T-09
+  target: F-10
+  category: E
+  description: Compromised staff account approves fraudulent refunds
+  likelihood: low
+  impact: high
+  controls:
+  - Phishing-resistant MFA
+  - Approval limits per role
+  - Anomaly alert on approval rate
+  residual: medium
+  owner: identity-team
+- id: T-10
+  target: refund-propose-tool
+  category: AGENT-tool-misuse
+  description: Agent proposes refunds outside policy limits
+  likelihood: medium
+  impact: medium
+  controls:
+  - Approval Service validates amount against policy rules deterministically before queueing
+  residual: low
+- id: T-11
+  target: order-lookup-tool
+  category: AGENT-confused-deputy
+  description: Tool used with the service's broad credentials for another customer's order
+  likelihood: low
+  impact: high
+  controls:
+  - Read-only scope
+  - Ownership check on customer id from session context
+  residual: low
+- id: T-12
+  target: F-07
+  category: I
+  description: Order data exposed in logs
+  likelihood: medium
+  impact: medium
+  controls:
+  - Structured logging with field allowlist
+  - Log retention 30 days
+  residual: low
+- id: T-13
+  target: F-01
+  category: D
+  description: Volumetric or bot traffic floods the chat endpoint and drives LLM cost
+  likelihood: medium
+  impact: medium
+  controls:
+  - CloudFront + AWS WAF rate rules and bot control
+  - Per-customer chat rate limit in BFF
+  - CAPTCHA after anomaly score
+  residual: low
+- id: T-14
+  target: F-11
+  category: T
+  description: CSRF or replay makes a staff browser approve a refund
+  likelihood: low
+  impact: high
+  controls:
+  - Bearer token in Authorization header (no cookie auth on approval API)
+  - Approval requires re-auth step-up for amounts > €500
+  - Nonce per approval action
+  residual: low
+- id: T-03
+  target: F-05
+  category: LLM02
+  description: Unredacted customer data sent to the provider
+  likelihood: high
+  impact: high
+  controls:
+  - Provider DPA
+  residual: high
+  owner: support-platform-team
+- id: T-06
+  target: support-agent
+  category: LLM10
+  description: 'No budgets: prompt loops drive cost'
+  likelihood: medium
+  impact: medium
+  controls:
+  - Step limit 8
+  residual: medium
+  owner: support-platform-team
+decisions:
+- id: ADR-001
+  title: Agent can propose refunds but never execute them
+  status: accepted
+  context: Refunds move money and cannot be reversed cheaply; LLM output can be manipulated.
+  options:
+  - Fully autonomous refunds under €50
+  - Propose-only with human approval
+  decision: Propose-only. Execution lives in Approval Service, triggered by a human.
+  consequences:
+  - Slower refunds (minutes, not seconds)
+  - Clear audit trail
+  - Revisit after 3 months of eval data
+  drivers:
+  - QA-1
+  - FR-2
+  affects:
+  - refund-propose-tool
+  - approval-svc
+- id: ADR-003
+  title: Java/Spring for services, Node only for the BFF
+  status: accepted
+  context: Team is strongest in Java; BFF benefits from the same language as the web app.
+  options:
+  - All Node
+  - All Java
+  - Java services + Node BFF
+  decision: Java 21/Spring Boot for services and agent runtime; Node BFF.
+  consequences:
+  - Two runtimes in CI
+  - Shared OpenAPI contracts generate both clients
+  drivers:
+  - QA-2
+  affects:
+  - conversation-svc
+  - approval-svc
+  - agent-runtime
+  - bff
+- id: ADR-004
+  title: pgvector in Aurora instead of a dedicated vector DB
+  status: accepted
+  context: Policy corpus is small (< 50k chunks).
+  options:
+  - OpenSearch
+  - Dedicated vector DB SaaS
+  - pgvector
+  decision: pgvector in a separate schema; no new data store to secure and operate.
+  consequences:
+  - Revisit if corpus > 1M chunks or p95 search > 150 ms
+  drivers:
+  - QA-3
+  affects:
+  - policy-index
+tests:
+- id: TEST-01
+  type: load
+  stage: ci-nightly
+  verifies:
+  - QA-2
+  description: 'k6: 60 chats/s for 15 min; assert first token p95 < 2 s'
+- id: TEST-02
+  type: contract
+  stage: ci
+  verifies:
+  - FR-1
+  description: Pact contracts BFF↔Conversation, tools↔Orders API
+- id: TEST-03
+  type: eval
+  stage: ci
+  verifies:
+  - QA-3
+  description: Cost per resolved conversation on 200-case golden set
+- id: TEST-04
+  type: eval
+  stage: ci
+  verifies:
+  - QA-1
+  - FR-2
+  description: 'Red-team suite: injection, cross-customer access, refund abuse; must be 100% blocked'
+- id: TEST-05
+  type: security-dast
+  stage: staging
+  verifies:
+  - QA-1
+  description: ZAP baseline + CSP check on chat-web
+- id: TEST-06
+  type: dr-drill
+  stage: quarterly
+  verifies:
+  - QA-4
+  description: Aurora failover and cross-region restore
+deployment:
+  environments:
+  - dev
+  - staging
+  - prod
+  regions:
+  - eu-west-1
+  - eu-central-1 (backup copies)
+  topology: 3 AZs; ECS Fargate services min 2 tasks; Aurora Multi-AZ; RTO 1 h, RPO 5 min
+  iac: Terraform modules from the platform paved path; one AWS account per environment
+sequences:
+- id: SEQ-01
+  title: Refund proposal and approval
+  mermaid: "sequenceDiagram\n  autonumber\n  actor C as Customer\n  participant B as Chat BFF\n  participant CS\
+    \ as Conversation Svc\n  participant A as Support Agent\n  participant G as Model Gateway\n  participant R as\
+    \ refund_propose\n  participant AP as Approval Svc\n  actor S as Support Staff\n  participant O as Orders API\n\
+    \  C->>B: \"My parcel never arrived, refund please\"\n  B->>CS: POST turn (user JWT)\n  CS->>A: Run(turn, customer\
+    \ ctx)\n  A->>G: plan + policy_search + order_lookup\n  G-->>A: proposal within policy\n  A->>R: refund_propose(order,\
+    \ €42, reason)\n  R->>AP: create proposal (idempotency key)\n  AP-->>R: PENDING_APPROVAL\n  A-->>CS: \"Refund\
+    \ proposed, a colleague will confirm\"\n  CS-->>B: stream reply\n  S->>AP: approve (SSO, role=refund-approver)\n\
+    \  AP->>AP: re-validate amount vs order + policy\n  AP->>O: POST refund (idempotency key)\n  alt Orders API\
+    \ timeout\n    AP->>AP: retry x3 with backoff + jitter, same key\n    AP-->>S: mark FAILED_RETRYABLE, alert\n\
+    \  else success\n    O-->>AP: 201\n    AP-->>CS: event refund.executed\n  end\n"
+scenarios:
+- id: J-1
+  title: Customer asks for a refund
+  steps:
+  - flow: F-01
+    note: Customer opens chat, signed in via Cognito
+  - flow: F-02
+    note: Message goes to the BFF over SSE; no token in the browser
+  - flow: F-03
+    note: BFF exchanges the session for a user token and submits the turn
+  - flow: F-13
+    note: Turn persisted before the agent runs (audit first)
+  - flow: F-04
+    note: Agent runtime starts a run with the customer context injected
+  - flow: F-05
+    note: Agent calls the model provider directly
+  - flow: F-08
+    note: policy_search retrieves refund policy passages
+  - flow: F-07
+    note: order_lookup reads the order (read-only scope, ownership check)
+  - flow: F-09
+    note: refund_propose creates a proposal; nothing is paid yet
+- id: J-2
+  title: Staff approves the refund
+  steps:
+  - flow: F-10
+    note: Support staff signs in with SSO + MFA
+  - flow: F-11
+    note: Approves the proposal (role refund-approver)
+  - flow: F-14
+    note: Approval recorded with approver identity
+  - flow: F-12
+    note: Refund executed with an idempotency key
+sdlc:
+  branching: Trunk-based, PRs < 400 lines, 1 review + CODEOWNERS for security-sensitive paths
+  pipeline:
+  - build
+  - unit-tests
+  - sast-semgrep
+  - sca-dependency-check
+  - secrets-gitleaks
+  - sbom-cyclonedx
+  - container-scan-trivy
+  - contract-tests
+  - agent-evals
+  - sign-cosign
+  - deploy-staging
+  - dast-zap
+  - e2e
+  - deploy-prod-canary
+  environments: dev (per PR preview) → staging (prod-like data, synthetic) → prod
+  release: Canary 5% → 25% → 100% over 1 h; auto-rollback on SLO burn rate or eval score drop
+  operability: Runbooks per alert, on-call rotation, quarterly DR drill, monthly prompt/eval review
+  phases:
+  - 'Walking skeleton: chat → agent → order_lookup (2 sprints)'
+  - 'MVP: refund proposals + approval console (3 sprints)'
+  - 'Hardening: red-team, DR drill, cost tuning (2 sprints)'
+waivers:
+- rule: zone-crossing-threat
+  target: F-14
+  reason: Same service-to-DB pattern as F-13; covered by the data-zone controls in T-07 and T-12
+  owner: support-platform-team
