@@ -2,8 +2,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -14,9 +18,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt && pytest -q
       - run: python tools/build_skill.py
-      - name: Publish GitHub release with the .skill file
+      - name: Attach archway.skill to the GitHub release (creates the release if missing)
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/archway.skill \
-            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/archway.skill --clobber
+          else
+            gh release create "$TAG" dist/archway.skill --title "$TAG" --generate-notes --verify-tag
+          fi

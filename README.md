@@ -189,7 +189,7 @@ python tools/build_site.py         # site/ (the GitHub Pages demo)
 claude plugin validate .           # marketplace + plugin manifests
 ```
 
-Releases: push a tag like `v1.0.0`. The release workflow runs the tests and attaches
+Releases: publish a GitHub release (or push a tag like `v1.0.0`). The release workflow runs the tests and attaches
 `archway.skill` to the GitHub release.
 
 ## Roadmap
