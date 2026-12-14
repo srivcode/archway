@@ -192,6 +192,12 @@ KIND_PROTO = {"datastore": "SQL", "cache": "Redis (RESP)", "stream": "Kafka", "q
               "observability": "OTLP / HTTP"}
 
 
+def redact(url):
+    """Never copy credentials from a scanned repo: drop user:password@ and secret-looking query values."""
+    url = re.sub(r"//[^/@\s]*@", "//", url)
+    return re.sub(r"(?i)([?&;](?:password|passwd|pwd|secret|token|key|apikey|api_key|access_key)=)[^&;\s]*", r"\1***", url)
+
+
 def slug(s):
     s = re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")
     return s or "component"
@@ -888,7 +894,7 @@ class Discovery:
         elif scheme in ("http", "ws") or (scheme in ("jdbc", "postgres", "postgresql", "mysql", "redis", "amqp") and not re.search(r"ssl", window, re.I)):
             enc = "none (plain " + ("HTTP" if scheme in ("http", "ws") else "connection") + " in config)"
         conf = "high" if "#L" in evidence else "medium"
-        self.add_flow(a, b, proto, [evidence], conf, f"configured endpoint {url[:60]}", auth=auth, encryption=enc)
+        self.add_flow(a, b, proto, [evidence], conf, f"configured endpoint {redact(url)[:60]}", auth=auth, encryption=enc)
 
     def _messaging_flows(self):
         brokers = {k: [c["id"] for c in self.comps.values() if (c.get("tech") or "").startswith(k)] for k in ("Kafka", "RabbitMQ")}
