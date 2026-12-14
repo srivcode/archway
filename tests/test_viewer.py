@@ -180,3 +180,81 @@ def test_cdn_build_integrity_and_csp(browser, tmp_path):
     page.click('.tabs button[data-t="doc"]')
     page.locator("#doc pre.mermaid svg").first.wait_for(timeout=20000)
     assert problems == []
+
+
+def test_hostile_level_prototype_ids_and_parent_cycles(browser, tmp_path):
+    m = yaml.safe_load(EXAMPLE.read_text())
+    m["meta"]["level"] = '<img src=x onerror="window.PWNED=1">'
+    m["components"][0]["layer"] = "constructor"
+    m["components"].append({"id": "__proto__", "name": "proto", "kind": "service", "layer": "backend", "zone": m["zones"][0]["id"]})
+    m["components"] += [{"id": "cyc-a", "name": "A", "kind": "service", "layer": "backend", "parent": "cyc-b"},
+                        {"id": "cyc-b", "name": "B", "kind": "service", "layer": "backend", "parent": "cyc-a"}]
+    page, errors = open_page(browser, render(tmp_path, m))
+    assert page.evaluate("window.PWNED") is None and not errors
+    assert page.locator(".node").count() >= 5
+    assert "<img" not in page.locator("header.top").inner_html()
+    page.close()
+
+
+def test_overview_has_no_null_text_and_flows_are_keyboard_reachable(browser, tmp_path):
+    m = yaml.safe_load(EXAMPLE.read_text())
+    m.pop("decisions", None)
+    m.pop("quality_attributes", None)
+    page, errors = open_page(browser, render(tmp_path, m))
+    assert "null" not in page.locator("#panel").inner_text()
+    edge = page.locator("g.edge[tabindex='0']").first
+    edge.focus()
+    page.keyboard.press("Enter")
+    page.locator("#panel h2").first.wait_for()
+    assert page.locator("#btnAnim").get_attribute("aria-pressed") in ("true", "false")
+    assert page.locator(".tabs [role=tab][aria-selected=true]").count() == 1
+    assert not errors
+    page.close()
+
+
+def test_mobile_viewport_starts_with_panel_closed(browser, tmp_path):
+    page = browser.new_page(viewport={"width": 390, "height": 800})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(render(tmp_path, yaml.safe_load(EXAMPLE.read_text())).as_uri())
+    page.locator(".node").first.wait_for(timeout=15000)
+    assert "nopanel" in page.locator("#main").get_attribute("class")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1") and not errors
+    page.close()
+
+
+def test_large_map_turns_motion_off_and_empty_model_explains(browser, tmp_path):
+    m = yaml.safe_load(EXAMPLE.read_text())
+    z = m["zones"][0]["id"]
+    m["components"] += [{"id": f"bulk-{i}", "name": f"Bulk {i}", "kind": "service", "layer": "backend", "zone": z} for i in range(100)]
+    page, errors = open_page(browser, render(tmp_path, m))
+    page.locator("#note.on").wait_for(timeout=15000)
+    assert page.locator("#btnAnim").get_attribute("aria-pressed") == "false" and not errors
+    page.close()
+    empty = {"meta": {"name": "Empty", "mode": "greenfield", "level": "hla"}, "components": []}
+    (tmp_path / "e").mkdir()
+    page = browser.new_page()
+    page.goto(render(tmp_path / "e", empty).as_uri())
+    page.locator("#empty").wait_for(timeout=15000)
+    assert "no components" in page.locator("#empty").inner_text()
+    page.close()
+
+
+@pytest.mark.skipif(not (os.environ.get("ELK_PATH") and os.environ.get("MERMAID_PATH")),
+                    reason="needs local elkjs and mermaid builds (ELK_PATH, MERMAID_PATH)")
+def test_fully_offline_page_makes_no_network_requests(browser, tmp_path):
+    out = render(tmp_path, yaml.safe_load(EXAMPLE.read_text()), "--mermaid", os.environ["MERMAID_PATH"])
+    import re as _re
+    csp = _re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', out.read_text()).group(1)
+    assert "jsdelivr" not in csp  # nothing remote is even allowed
+    page = browser.new_page()
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if not r.url.startswith(("file:", "data:", "blob:")) else None)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(out.as_uri())
+    page.locator(".node").first.wait_for(timeout=15000)
+    page.click(".tabs [data-t=doc]")
+    page.locator("#doc pre.mermaid svg").first.wait_for(timeout=20000)
+    assert requests == [] and not errors
+    page.close()

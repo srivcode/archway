@@ -1,13 +1,13 @@
 # Discovery report: full-stack-fastapi-template
 
 Source: https://github.com/fastapi/full-stack-fastapi-template @ `a79cf1cd4c4b`
-Scanned 244 files in 0.8s. Nothing in the repository was executed.
+Scanned 244 files in 0.1s. Nothing in the repository was executed.
 
 ## Summary
 
-- **9 components** (3 ui, 2 service, 2 external, 1 gateway, 1 datastore), plus 13 LLD components inside them
-- **24 flows**: 18 high confidence (explicit config/code), 4 medium, 2 low (inferred)
-- Gate check (LLD): 15 errors, 23 warnings. In an as-is map these are the review checklist, not failures of the scan.
+- **8 components** (2 ui, 2 service, 2 external, 1 gateway, 1 datastore), plus 11 LLD components inside them
+- **23 flows**: 15 high confidence (explicit config/code), 4 medium, 4 low (inferred)
+- Gate check (LLD): 15 errors, 22 warnings. In an as-is map these are the review checklist, not failures of the scan.
 
 ## Components
 
@@ -20,13 +20,14 @@ Scanned 244 files in 0.8s. Nothing in the repository was executed.
 | mailpit | external | Mail catcher (dev) (axllent/mailpit) | external | compose.override.yml |
 | playwright | service | Test runner | app | compose.override.yml |
 | frontend | ui | TypeScript, React | edge | frontend/package.json |
-| emails | ui | TypeScript, React | edge | packages/react-email/package.json |
 | saas-sentry | external | Sentry | external | backend/pyproject.toml |
 
 ## Verify before relying on this map
 
 - [ ] CI has no SAST (codeql/semgrep), secret scanning, container scanning that this scan could see.
 - [ ] `F-001` adminer → db: inferred (compose depends_on). Confirm it exists.
+- [ ] `F-005` frontend → backend: inferred (configured endpoint http://localhost:8000; localhost:8000 maps to backend's published port). Confirm it exists.
+- [ ] `F-006` frontend → mailpit: inferred (configured endpoint http://localhost:8025; localhost:8025 maps to mailpit's published port). Confirm it exists.
 - [ ] `F-010` user → proxy: inferred (entry point (inferred)). Confirm it exists.
 - [ ] 8 flows cross a trust boundary with unknown or missing auth/encryption: `F-001`, `F-002`, `F-004`, `F-005`, `F-006`, `F-008`, `F-009`, `F-010`. Dev configs often differ from production.
 - [ ] Zones (edge / app / data / external) are inferred from component kinds. Check them against the real network.
@@ -34,6 +35,7 @@ Scanned 244 files in 0.8s. Nothing in the repository was executed.
 ## Libraries (not deployable, not drawn)
 
 - `.` (repository tooling and workspace root)
+- `packages/react-email` (emails)
 
 ## CI / SDLC
 

@@ -85,36 +85,28 @@ components:
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-customers-service)
   data_note: embedded database (H2/HSQLDB/SQLite) found in dependencies
   interfaces:
-  - &id001
-    name: POST /owners
+  - name: POST /owners
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L57
-  - &id002
-    name: GET /owners/{ownerId}
+  - name: GET /owners/{ownerId}
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L67
-  - &id003
-    name: GET /owners
+  - name: GET /owners
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L75
-  - &id004
-    name: PUT /owners/{ownerId}
+  - name: PUT /owners/{ownerId}
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L83
-  - &id005
-    name: GET /petTypes
+  - name: GET /petTypes
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L50
-  - &id006
-    name: POST /owners/{ownerId}/pets
+  - name: POST /owners/{ownerId}/pets
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L55
-  - &id007
-    name: PUT /owners/*/pets/{petId}
+  - name: PUT /owners/*/pets/{petId}
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L69
-  - &id008
-    name: GET /owners/*/pets/{petId}
+  - name: GET /owners/*/pets/{petId}
     style: rest
     contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L89
 - id: visits-service
@@ -132,16 +124,13 @@ components:
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-visits-service)
   data_note: embedded database (H2/HSQLDB/SQLite) found in dependencies
   interfaces:
-  - &id009
-    name: POST /owners/*/pets/{petId}/visits
+  - name: POST /owners/*/pets/{petId}/visits
     style: rest
     contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L56
-  - &id010
-    name: GET /owners/*/pets/{petId}/visits
+  - name: GET /owners/*/pets/{petId}/visits
     style: rest
     contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L67
-  - &id011
-    name: GET /pets/visits
+  - name: GET /pets/visits
     style: rest
     contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L72
 - id: vets-service
@@ -159,8 +148,7 @@ components:
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-vets-service)
   data_note: embedded database (H2/HSQLDB/SQLite) found in dependencies
   interfaces:
-  - &id012
-    name: GET /vets
+  - name: GET /vets
     style: rest
     contract: spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/web/VetResource.java#L44
 - id: genai-service
@@ -179,8 +167,7 @@ components:
   autonomy: unknown (verify)
   data_note: embedded database (H2/HSQLDB/SQLite) found in dependencies
   interfaces:
-  - &id013
-    name: POST /chatclient
+  - name: POST /chatclient
     style: rest
     contract: spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/PetclinicChatClient.java#L57
 - id: api-gateway
@@ -197,8 +184,7 @@ components:
   - spring-petclinic-api-gateway/pom.xml
   tech: Java, Spring Cloud Gateway, Spring Boot (image springcommunity/spring-petclinic-api-gateway)
   interfaces:
-  - &id014
-    name: GET /api/gateway/owners/{ownerId}
+  - name: GET /api/gateway/owners/{ownerId}
     style: rest
     contract: spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/boundary/web/ApiGatewayController.java#L54
 - id: admin-server
@@ -287,14 +273,30 @@ components:
   parent: customers-service
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-customers-service)
   interfaces:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
-  - *id005
-  - *id006
-  - *id007
-  - *id008
+  - name: POST /owners
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L57
+  - name: GET /owners/{ownerId}
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L67
+  - name: GET /owners
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L75
+  - name: PUT /owners/{ownerId}
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/OwnerResource.java#L83
+  - name: GET /petTypes
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L50
+  - name: POST /owners/{ownerId}/pets
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L55
+  - name: PUT /owners/*/pets/{petId}
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L69
+  - name: GET /owners/*/pets/{petId}
+    style: rest
+    contract: spring-petclinic-customers-service/src/main/java/org/springframework/samples/petclinic/customers/web/PetResource.java#L89
 - id: customers-service-model
   name: model
   layer: backend
@@ -384,9 +386,15 @@ components:
   parent: visits-service
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-visits-service)
   interfaces:
-  - *id009
-  - *id010
-  - *id011
+  - name: POST /owners/*/pets/{petId}/visits
+    style: rest
+    contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L56
+  - name: GET /owners/*/pets/{petId}/visits
+    style: rest
+    contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L67
+  - name: GET /pets/visits
+    style: rest
+    contract: spring-petclinic-visits-service/src/main/java/org/springframework/samples/petclinic/visits/web/VisitResource.java#L72
 - id: vets-service-model
   name: model
   layer: backend
@@ -439,7 +447,9 @@ components:
   parent: vets-service
   tech: Java, Spring Boot (image springcommunity/spring-petclinic-vets-service)
   interfaces:
-  - *id012
+  - name: GET /vets
+    style: rest
+    contract: spring-petclinic-vets-service/src/main/java/org/springframework/samples/petclinic/vets/web/VetResource.java#L44
 - id: genai-service-dto
   name: dto
   layer: agent
@@ -471,7 +481,9 @@ components:
   parent: genai-service
   tech: Java, Spring Boot
   interfaces:
-  - *id013
+  - name: POST /chatclient
+    style: rest
+    contract: spring-petclinic-genai-service/src/main/java/org/springframework/samples/petclinic/genai/PetclinicChatClient.java#L57
 - id: api-gateway-dto
   name: dto
   layer: backend
@@ -514,7 +526,9 @@ components:
   parent: api-gateway
   tech: Java, Spring Cloud Gateway, Spring Boot (image springcommunity/spring-petclinic-api-gateway)
   interfaces:
-  - *id014
+  - name: GET /api/gateway/owners/{ownerId}
+    style: rest
+    contract: spring-petclinic-api-gateway/src/main/java/org/springframework/samples/petclinic/api/boundary/web/ApiGatewayController.java#L54
 - id: api-gateway-core
   name: core
   layer: backend
@@ -564,7 +578,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-004
   from: visits-service
   to: config-server
@@ -588,7 +602,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-006
   from: vets-service
   to: config-server
@@ -612,7 +626,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-008
   from: genai-service
   to: config-server
@@ -647,7 +661,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-011
   from: api-gateway
   to: vets-service
@@ -717,7 +731,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-017
   from: admin-server
   to: config-server
@@ -741,7 +755,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - docker-compose.yml
+  - docker-compose.buildpacks.yml
 - id: F-019
   from: customers-service
   to: mysql

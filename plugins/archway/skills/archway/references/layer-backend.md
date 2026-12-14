@@ -33,7 +33,7 @@ The usual path: start with a modular monolith with enforced module boundaries
 
 ## 3. API design
 
-- **Contract first**: OpenAPI 3.1 for REST, AsyncAPI 3 for events, `.proto` for gRPC. Review contracts before code and generate clients from them.
+- **Contract first**: OpenAPI 3.1 or 3.2 for REST, AsyncAPI 3 for events, `.proto` for gRPC. Review contracts before code and generate clients from them.
 - **Style**: REST for public and resource-oriented APIs, gRPC for internal low-latency calls, GraphQL behind a BFF when clients need flexible shapes (with depth and cost limits).
 - **Versioning**: additive changes are non-breaking. For breaking changes, use a new version (`/v2` or a media type) with a deprecation window and a `Sunset` header.
 - **Errors**: RFC 9457 Problem Details (`type`, `title`, `status`, `detail`, `instance`), with no stack traces or internal ids in responses.

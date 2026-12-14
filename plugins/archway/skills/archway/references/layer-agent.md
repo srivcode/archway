@@ -50,7 +50,19 @@ time. Record the choice in an ADR that cites the eval or QA driving it.
 - **Classify side effects** as `none`, `reversible` or `irreversible`. Irreversible tools (payments, deletes, sending external email, prod deploys) need `human_approval: true`, or a redesign into propose/execute (the agent proposes and a human or deterministic service executes).
 - **Use scoped credentials per tool**: read-only where possible, short-lived, from a secret store. Never give one broad service token to the whole agent.
 - **Make tools idempotent** with keys, so retries and replays are safe.
-- **MCP**: use stdio for local, Streamable HTTP for remote. For remote servers, use OAuth 2.1 with per-client tokens. Pin server versions and review tool descriptions (they enter the prompt, so a malicious description is an injection vector). Keep an allowlist of servers.
+- **MCP transport**: stdio for local servers, Streamable HTTP for remote ones. Keep an allowlist of servers and pin their versions.
+- **MCP authorization (remote servers).** The MCP authorization spec makes these MUSTs, so the design should show each one:
+  - OAuth 2.1, with the server publishing Protected Resource Metadata (RFC 9728) so clients find its authorization server
+  - clients send the `resource` parameter (RFC 8707) so every token is bound to one MCP server
+  - the server validates the token's audience and rejects tokens issued for anything else
+  - **no token passthrough**: the server never forwards the client's token to upstream APIs. It uses its own
+    credentials (or a token exchange, RFC 8693) for downstream calls
+- **Per-tool scopes.** Map each tool to the narrowest OAuth scope or credential it needs, so a read-only session
+  can't call a write tool.
+- **Tool descriptions are prompt input.** Review them like code, and detect "rug pulls": pin a hash of each server's
+  tool list and descriptions, and alert or block when it changes between sessions.
+- **Sandbox local servers.** A stdio server runs with the user's rights: run it in a container or sandbox with no
+  network or filesystem access beyond what its tools need.
 - **Agent-to-agent (A2A or similar)**: treat other agents as untrusted external systems, with authenticated channels, schema-validated messages, and no transitive authority.
 
 ## 4. Memory, context and RAG
@@ -106,8 +118,9 @@ final decision, and a global budget covers the whole run.
 
 ## 9. Agentic threat catalogue
 
-Use these categories in the model's `threats` (OWASP Top 10 for LLM Applications
-2025 ids, plus AGENT-* for agent-specific ones):
+Use these categories in the model's `threats`: OWASP Top 10 for LLM Applications 2025 (`LLM01`–`LLM10`), the
+OWASP Top 10 for Agentic Applications (`ASI01`–`ASI10`, December 2025), or `AGENT-<name>` for anything neither
+list covers. Prefer the OWASP ids, so findings line up with other tools and audits; the validator accepts all three.
 
 | Id | Threat | Primary controls |
 |---|---|---|
@@ -121,12 +134,35 @@ Use these categories in the model's `threats` (OWASP Top 10 for LLM Applications
 | LLM08 | Vector and embedding weaknesses | Tenant filters, access control on the index, embedding inversion awareness |
 | LLM09 | Misinformation | Grounding with citations, groundedness evals, "don't know" behaviour |
 | LLM10 | Unbounded consumption | Budgets, rate limits, step limits, timeouts |
-| AGENT-tool-misuse | Agent uses a legitimate tool for an unintended goal | Policy checks in the tool, anomaly detection, approval thresholds |
-| AGENT-confused-deputy | Agent's privileges used on behalf of the wrong principal | Identity propagation, per-call authorisation |
-| AGENT-memory-poisoning | Malicious content stored in long-term memory, replayed later | Memory write policy, provenance, TTL, user review |
-| AGENT-cascading-failure | One agent's error spreads through a multi-agent chain | Validation between agents, circuit breakers, global budget |
-| AGENT-rogue-loop | Agent loops or escalates without progress | Step and time limits, loop detection, kill switch |
-| AGENT-repudiation | Can't tell which agent or human did what | Signed audit events with agent id, model version, prompt version, trace id |
+| ASI01 | Agent goal hijack (injected content redirects the agent's objective) | Untrusted-content separation, goal and plan checks, approval for out-of-scope actions |
+| ASI02 | Tool misuse and exploitation (legitimate tools used for unintended goals) | Policy checks in the tool, per-tool scopes, anomaly detection, approval thresholds |
+| ASI03 | Identity and privilege abuse (confused deputy, inherited or over-broad credentials) | Agent identity, on-behalf-of tokens, per-call authorisation, short-lived scoped creds |
+| ASI04 | Agentic supply chain (models, MCP servers, tools, prompts, other agents) | Allowlists, pinned versions and tool-list hashes, provenance, review |
+| ASI05 | Unexpected code execution (generated code, shell, eval) | Sandboxed execution, no network by default, resource limits, no secrets in the sandbox |
+| ASI06 | Memory and context poisoning (malicious content stored and replayed) | Memory write policy, provenance, TTL, user review, tenant isolation |
+| ASI07 | Insecure inter-agent communication | Authenticated channels, signed and schema-validated messages, no transitive authority |
+| ASI08 | Cascading failures (one agent's error spreads through a chain) | Validation between agents, circuit breakers, global budget |
+| ASI09 | Human-agent trust exploitation (persuasive or misleading output gets approved) | Show evidence and effects at approval time, approval fatigue limits, second reviewer for high impact |
+| ASI10 | Rogue agents (acting outside intended behaviour, looping, escalating) | Step and time limits, behaviour monitoring, kill switch, signed audit trail |
+
+The older `AGENT-*` names map like this (still accepted): `AGENT-tool-misuse` → ASI02,
+`AGENT-confused-deputy` → ASI03, `AGENT-memory-poisoning` → ASI06, `AGENT-cascading-failure` → ASI08,
+`AGENT-rogue-loop` → ASI10. `AGENT-repudiation` has no ASI equivalent: keep it, with signed audit events that
+record agent id, model version, prompt version and trace id.
+
+## 9a. Identity, data handling and evaluation
+
+- **Agent identity.** Give each agent its own workload identity, and record it on the component: `identity`
+  (the service principal or workload id), `acts_on_behalf_of` (`user`, `service` or `none`) and `scopes`. When it
+  acts for a user, use token exchange (RFC 8693) so downstream services see both the user and the agent.
+- **LLM data residency and retention.** For every `llm` component, state the provider region, whether prompts and
+  outputs are retained or used for training, and the zero-retention or enterprise terms relied on. Put this in
+  `security_notes` and in an ADR when it constrains the provider choice.
+- **Tenancy.** Say how tenants are isolated in prompts, retrieval indexes, memory, caches and logs.
+- **SLOs and evals.** Give agentic flows SLOs (latency, task success rate, cost per task) and name the eval suites
+  that gate releases (offline regression set, red-team set for injection, online sampling).
+- **Model risk.** Record which decisions the model makes on its own, the harm if it is wrong, and the control
+  that bounds that harm. Regulated uses (credit, hiring, health) need a compliance mapping (`compliance` in the model).
 
 ## 10. LLD checklist for agentic components
 
@@ -140,4 +176,7 @@ Use these categories in the model's `threats` (OWASP Top 10 for LLM Applications
 - [ ] Gateway config: models, routing, fallback, caching, redaction rules
 - [ ] Eval suites with thresholds and where they run
 - [ ] Trace and metric design, plus cost dashboards
-- [ ] Threats from section 9, each with controls and tests
+- [ ] Threats from section 9 (OWASP LLM and ASI ids), each with controls and tests
+- [ ] Agent identity, on-behalf-of model and scopes (section 9a)
+- [ ] LLM provider region, retention and training terms
+- [ ] Remote MCP servers: RFC 9728 metadata, RFC 8707 resource binding, audience validation, no token passthrough

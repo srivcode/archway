@@ -126,6 +126,9 @@ For each phase give a goal, scope, exit criteria and a rough size (in sprints).
 The model lives in the repo (`docs/architecture/model.yaml`) and changes in the same
 PR as the code it describes. CI keeps it honest and publishes the live map:
 
+Copy the ArchWay scripts into the repo once (for example `tools/archway/`, from `plugins/archway/skills/archway/scripts/`
+of a tagged ArchWay release) so CI runs a reviewed, pinned version.
+
 ```yaml
 # .github/workflows/architecture.yml
 name: architecture
@@ -136,27 +139,42 @@ permissions: {contents: read}
 jobs:
   model:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@<pinned-sha>
+        with: {fetch-depth: 0, persist-credentials: false}   # full history: the PR job reads the base branch's model
       - uses: actions/setup-python@<pinned-sha>
         with: {python-version: "3.12"}
-      - run: pip install pyyaml
-      - name: Validate gate + evidence drift
-        run: python tools/ppa/validate_model.py docs/architecture/model.yaml --repo .
-      - name: Render live map (delta against main on PRs)
+      - run: pip install "pyyaml==6.0.2"                        # pinned (or a hash-locked requirements file)
+      # designed systems (greenfield / delta / paved-path): the full gate must pass
+      - name: Architecture gate
+        if: hashFiles('docs/architecture/.as-is') == ''
+        run: python tools/archway/validate_model.py docs/architecture/model.yaml --repo .
+      # as-is maps: the gate's errors are the verification list, so CI checks only that evidence still exists
+      - name: Evidence drift
+        if: hashFiles('docs/architecture/.as-is') != ''
+        run: python tools/archway/validate_model.py docs/architecture/model.yaml --repo . --drift-only
+      - name: Render live map (delta against the base branch on PRs)
+        env: {BASE_REF: "${{ github.base_ref }}", EVENT: "${{ github.event_name }}"}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git show origin/${{ github.base_ref }}:docs/architecture/model.yaml > /tmp/base.yaml || true
-            BASE="--baseline /tmp/base.yaml"
+          BASE=""
+          if [ "$EVENT" = "pull_request" ] && git cat-file -e "origin/$BASE_REF:docs/architecture/model.yaml" 2>/dev/null; then
+            git show "origin/$BASE_REF:docs/architecture/model.yaml" > "$RUNNER_TEMP/base.yaml"
+            BASE="--baseline $RUNNER_TEMP/base.yaml"
           fi
-          python tools/ppa/render.py docs/architecture/model.yaml --out site/ $BASE
+          python tools/archway/render.py docs/architecture/model.yaml --out site/ $BASE
       - uses: actions/upload-artifact@<pinned-sha>
-        with: {name: architecture, path: site/}
+        with: {name: architecture, path: site/, retention-days: 14}
 ```
+
+The base model is read with `git cat-file -e` first, so a PR that adds the model for the first time renders without
+a baseline instead of hiding a failure behind `|| true`. Branch names reach the shell through `env`, never through
+`${{ }}` inside `run:`, which would let a crafted branch name inject commands.
 
 Practices:
 - **PR review with a delta map.** Reviewers open the artifact, switch to Delta, and see exactly which components and flows the PR adds, changes or removes.
-- **Drift gate.** In `as-is` mode, every component cites evidence paths, and a renamed or deleted file fails the build until the model is updated.
+- **Drift gate.** In `as-is` mode, every component cites evidence paths, and a renamed or deleted file fails the build until the model is updated (`--drift-only`). Mark such repos with an empty `docs/architecture/.as-is` file, as in the workflow above.
+- **Public copies.** If the map is published beyond the owning team, publish a `render.py --public` build: it leaves out threats, findings, evidence links and auth/encryption details.
 - **Ownership.** CODEOWNERS on `docs/architecture/` routes model changes to the architects or tech leads.
 - **Publishing.** Deploy `site/` from `main` (GitHub Pages or an internal portal) so everyone sees the current architecture, and link it from the service catalog.
 - **Editing sessions.** Run `serve.py` locally during design workshops: edit the YAML and the map updates on screen as you save.

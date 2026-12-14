@@ -185,9 +185,19 @@ worked example in [`examples/support-copilot/`](examples/support-copilot/). Fiel
 Keep `docs/architecture/model.yaml` next to the code and let CI keep it honest:
 
 ```bash
-python validate_model.py docs/architecture/model.yaml --repo .   # gate + evidence drift
+python validate_model.py docs/architecture/model.yaml --repo .                # designed systems: full gate + evidence drift
+python validate_model.py docs/architecture/model.yaml --repo . --drift-only   # as-is maps: evidence drift only
 python render.py docs/architecture/model.yaml --baseline /tmp/main.yaml --out site/   # PR delta map
+python render.py docs/architecture/model.yaml --public --out share/           # shareable copy for outside readers
 ```
+
+An as-is map's full gate lists what is still unverified, so it isn't expected to pass. Use `--drift-only` in CI for
+those. Before publishing a map of a private system outside the owning team, render it with `--public`: it drops the
+threat model, findings, evidence links, auth/encryption details and the source location.
+
+**Offline pages.** By default the page loads ELK and Mermaid from jsDelivr, pinned with integrity hashes under a
+Content-Security-Policy. For a page that works with no network, inline both:
+`render.py model.yaml --elk node_modules/elkjs/lib/elk.bundled.js --mermaid node_modules/mermaid/dist/mermaid.min.js`.
 
 The full GitHub Actions workflow is in [`references/sdlc.md`](plugins/archway/skills/archway/references/sdlc.md#9-living-architecture-architecture-as-code).
 
@@ -220,8 +230,10 @@ python tools/build_site.py         # site/ (the GitHub Pages demo)
 claude plugin validate .           # marketplace + plugin manifests
 ```
 
-Releases: publish a GitHub release (or push a tag like `v1.0.0`). The release workflow runs the tests and attaches
-`archway.skill` to the GitHub release.
+Releases: bump the version in `plugins/archway/.claude-plugin/plugin.json`, add a CHANGELOG section, then run
+**Actions → Release → Run workflow** on `main` with that version. The workflow runs the tests on hash-locked
+dependencies, builds `archway.skill` reproducibly, attests its provenance and publishes the GitHub release with
+`SHA256SUMS`. Verify a download with `gh attestation verify archway.skill --repo srivcode/archway`.
 
 ## Roadmap
 
@@ -235,8 +247,8 @@ Ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Acknowledgements
 
 - Inspired by [Archify](https://github.com/tt-a1i/archify) and its idea of compiling diagrams from a typed intermediate representation instead of drawing them freehand.
-- Layout by [Eclipse Layout Kernel (elkjs)](https://github.com/kieler/elkjs), EPL-2.0, loaded from jsDelivr (or inlined with `--elk`). Document diagrams by [Mermaid](https://mermaid.js.org/), MIT.
-- Built on the [C4 model](https://c4model.com/), [OWASP](https://owasp.org/) ASVS and the Top 10 lists (web, API, LLM), NIST SSDF, and DORA research.
+- Layout by [Eclipse Layout Kernel (elkjs)](https://github.com/kieler/elkjs), EPL-2.0, and document diagrams by [Mermaid](https://mermaid.js.org/), MIT: both loaded from jsDelivr with integrity hashes, or inlined with `--elk` / `--mermaid`.
+- Built on the [C4 model](https://c4model.com/), [OWASP](https://owasp.org/) ASVS 5.0 and the Top 10 lists (web, API, LLM, agentic), the MCP authorization spec, NIST SSDF, and DORA research.
 
 ## License
 

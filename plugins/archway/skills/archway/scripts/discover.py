@@ -23,6 +23,8 @@ import datetime
 import json
 import os
 import re
+import stat
+import urllib.parse
 import shutil
 import subprocess
 import sys
@@ -36,7 +38,7 @@ SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv
              ".next", ".nuxt", ".gradle", ".idea", ".vscode", ".mvn", "coverage", ".terraform", "out", "bin", "obj",
              ".tox", ".mypy_cache", ".pytest_cache", "site-packages", "bower_components", ".cache", "tmp", ".turbo"}
 MAX_BYTES = 400_000
-MAX_FILES = 25_000
+MAX_FILES = 200_000   # file names indexed; contents are read lazily and per-module source is capped separately
 SOURCE_EXT = {".java", ".kt", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".cs", ".rb", ".php",
               ".rs", ".scala"}
 CONFIG_RE = re.compile(r"(^|/)((application|bootstrap)[\w.-]*\.(ya?ml|properties)|\.env[\w.-]*|settings\.py|"
@@ -56,6 +58,12 @@ IMAGE_KINDS = [  # (regex on image name, kind, layer, tech)
     (r"elasticsearch|opensearch", "datastore", "data", "Elasticsearch/OpenSearch"),
     (r"qdrant|weaviate|milvus|chroma|pgvector", "vector-store", "data", "Vector DB"),
     (r"cassandra|scylla", "datastore", "data", "Cassandra"),
+    (r"clickhouse", "datastore", "data", "ClickHouse"),
+    (r"cockroach", "datastore", "data", "CockroachDB"),
+    (r"mssql|sqlserver", "datastore", "data", "SQL Server"),
+    (r"influxdb", "datastore", "data", "InfluxDB"),
+    (r"pulsar", "stream", "data", "Pulsar"),
+    (r"temporalio/(auto-setup|server)", "service", "platform", "Temporal"),
     (r"neo4j", "datastore", "data", "Neo4j"),
     (r"minio|localstack|azurite", "object-store", "data", "Object storage (local)"),
     (r"traefik|nginx|envoy|haproxy|caddy|kong", "gateway", "cloud", "Reverse proxy / gateway"),
@@ -123,7 +131,7 @@ DEP_MARKERS = {
         (r"\"ollama\"\s*:|spring-ai-[\w-]*ollama|langchain4j-ollama|" + D("ollama"), "ollama", "Ollama (self-hosted LLM)"),
     ],
     "mcp": [
-        (r"@modelcontextprotocol/sdk|io\.modelcontextprotocol|spring-ai-.*mcp|" + D("mcp", "fastmcp", "mcp[cli]"), "MCP SDK"),
+        (r"@modelcontextprotocol/(sdk|server|node|client|express)|io\.modelcontextprotocol|spring-ai-.*mcp|" + D("mcp", "fastmcp", "mcp[cli]"), "MCP SDK"),
     ],
     "store": [
         (r"postgresql|psycopg|asyncpg|\"pg\"\s*:|pgx|npgsql|sqlalchemy.*postgres", "postgres", "PostgreSQL"),
@@ -176,10 +184,88 @@ TF_KINDS = [  # (resource type prefix, kind, label)
 ]
 SECURITY_TOOLS = ["codeql", "trivy", "grype", "snyk", "semgrep", "gitleaks", "trufflehog", "zap", "dependency-review",
                   "sonar", "checkov", "tfsec", "cosign", "slsa", "cyclonedx", "syft", "osv-scanner", "bandit", "owasp"]
-TEST_RE = re.compile(r"(^|/)(src/test|tests?|__tests__|spec|testdata|fixtures?)/|\.(test|spec)\.\w+$|(^|/)test_[^/]+\.py$|_test\.(py|go)$")
+# test files. Not "example"/"samples": Java packages (com/example, org/springframework/samples) use those names;
+# example *modules* are skipped by NON_APP_DIR_RE on the module folder instead
+TEST_RE = re.compile(r"(^|/)(src/test|tests?|_tests|__tests__|__mocks__|spec|testdata|fixtures?|e2e|cypress|playwright|"
+                     r"acceptance[_-]?tests?)/|\.(test|spec|e2e-spec|stories)\.\w+$|"
+                     r"(^|/)test_[^/]+\.py$|_test\.(py|go)$")
+NON_APP_DIR_RE = re.compile(r"(^|/)(examples?|example-[\w-]+|samples?|demos?|docs?|tests?|_tests|__tests__|e2e|"
+                            r"fixtures?|testdata|benchmarks?|evals?)(/|$)")
+RESERVED_IDS = {"user", "ai-client", "internet", "external", "edge", "app", "data"}
+MAX_YAML_ALIASES = 200
+
+
+class YAML_LOADER(yaml.SafeLoader):  # noqa: N801
+    """SafeLoader that refuses "billion laughs" documents: anchors are fine, thousands of alias uses are not."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            self._aliases = getattr(self, "_aliases", 0) + 1
+            if self._aliases > MAX_YAML_ALIASES:
+                raise yaml.YAMLError("too many YAML aliases")
+        return super().compose_node(parent, index)
+
+
+def dep_text(path, raw):
+    """Only the dependency declarations of a manifest, so comments, authors and descriptions never match."""
+    name = PurePosixPath(path).name
+    if name == "package.json":
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            return ""
+        out = [f'"{k}": "{v}"' for sec in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+               for k, v in (d.get(sec) or {}).items() if isinstance(d.get(sec), dict)]
+        if d.get("workspaces"):
+            out.append('"workspaces": true')
+        if isinstance(d.get("scripts"), dict):
+            out.append('"scripts": ' + json.dumps(d["scripts"]))
+        return "\n".join(out)
+    if name == "pyproject.toml":
+        try:
+            import tomllib  # Python 3.11+
+            t = tomllib.loads(raw)
+        except Exception:  # Python 3.10 or invalid TOML: fall back to dependency-looking lines only
+            keep = re.findall(r"(?m)^\s*(?:dependencies\s*=.*|['\"][^'\"]+['\"]\s*,?\s*$|[\w.-]+\s*=\s*[\"{].*)$", raw)
+            return "\n".join(k for k in keep if not re.match(r"\s*(name|version|description|readme|authors?|license)\s*=", k))
+        proj, tool = t.get("project") or {}, t.get("tool") or {}
+        reqs = list(proj.get("dependencies") or [])
+        for v in (proj.get("optional-dependencies") or {}).values():
+            reqs += list(v)
+        for v in (t.get("dependency-groups") or {}).values():
+            reqs += [x for x in v if isinstance(x, str)]
+        poetry = tool.get("poetry") or {}
+        reqs += list((poetry.get("dependencies") or {}).keys())
+        for g in (poetry.get("group") or {}).values():
+            reqs += list((g.get("dependencies") or {}).keys())
+        return "\n".join(map(str, reqs)) + ("\n[uv-workspace]" if (tool.get("uv") or {}).get("workspace") else "")
+    if name.startswith("requirements") or name in ("setup.py", "Gemfile", "Cargo.toml", "go.mod"):
+        return "\n".join(re.sub(r"\s+#.*$", "", ln) for ln in raw.splitlines() if not ln.strip().startswith(("#", "//")))
+    if name.endswith(".csproj"):
+        return "\n".join(re.findall(r'<PackageReference\s+Include="([^"]+)"', raw))
+    if name == "pom.xml":
+        return strip_between(raw, "<!--", "-->")
+    if name.startswith("build.gradle"):
+        return "\n".join(ln for ln in raw.splitlines() if not ln.strip().startswith("//"))
+    return raw
+
+
+def strip_comments(text, path):
+    """Blank out whole-line comments (keeping line numbers) so commented-out endpoints don't become flows."""
+    ext = PurePosixPath(path).suffix.lower()
+    hash_style = ext in (".py", ".yml", ".yaml", ".properties", ".toml", ".sh", ".rb", ".conf", ".ini", ".cfg") \
+        or PurePosixPath(path).name.startswith(".env")
+    out = []
+    for ln in text.splitlines():
+        st = ln.lstrip()
+        if (hash_style and st.startswith("#")) or (not hash_style and st.startswith(("//", "/*", "* ", "<!--"))):
+            out.append("")
+        else:
+            out.append(ln)
+    return "\n".join(out)
 DATA_KINDS = {"datastore", "cache", "queue", "stream", "object-store", "vector-store"}
 URL_RE = re.compile(r"\b(https?|lb|grpc|wss?|amqps?|redis|rediss|mongodb(?:\+srv)?|postgres(?:ql)?|mysql|kafka|nats)"
-                    r"://(?:[^/\s:@\"']+(?::[^@\s\"']*)?@)?([A-Za-z0-9_.-]+)(?::(\d+))?")
+                    r"://(?:[^/\s:@\"']{1,256}(?::[^@\s\"']{0,256})?@)?([A-Za-z0-9_.-]{1,253})(?::(\d{1,5}))?")
 JDBC_RE = re.compile(r"jdbc:(\w+)://([A-Za-z0-9_.-]+)(?::(\d+))?")
 HOSTPORT_RE = re.compile(r"(?<![\w./-])([A-Za-z][A-Za-z0-9_-]+):(9092|29092|5432|3306|6379|27017|5672|4222|9200)\b")
 FEIGN_RE = re.compile(r"@FeignClient\(\s*(?:(?:name|value)\s*=\s*)?\"([\w.-]+)\"")
@@ -192,10 +278,32 @@ KIND_PROTO = {"datastore": "SQL", "cache": "Redis (RESP)", "stream": "Kafka", "q
               "observability": "OTLP / HTTP"}
 
 
-def redact(url):
-    """Never copy credentials from a scanned repo: drop user:password@ and secret-looking query values."""
-    url = re.sub(r"//[^/@\s]*@", "//", url)
-    return re.sub(r"(?i)([?&;](?:password|passwd|pwd|secret|token|key|apikey|api_key|access_key)=)[^&;\s]*", r"\1***", url)
+SECRET_KV_RE = re.compile(r"(?i)\b([\w-]*(?:secret|token|passw|passwd|pwd|apikey|api_key|access_key|private_key|signature|sig|"
+                          r"credential)[\w-]*\s*(?:=|:\s+)\s*)"
+                          r"(?!\*\*\*)[^\s&;,'\"}]+")
+
+
+def redact(text):
+    """Never copy credentials from a scanned repo: drop user:password@ (URLs and JDBC thin strings)
+    and the values of secret-looking keys."""
+    text = re.sub(r"//[^@\s'\"]{0,512}@", "//", str(text))
+    text = re.sub(r"(?i)(jdbc:oracle:[\w:]*:)[^/@\s]+/[^@\s]+@", r"\1", text)
+    return SECRET_KV_RE.sub(r"\1***", text)
+
+
+def endpoint_label(url):
+    """scheme://host[:port] only: paths and query strings can carry tokens."""
+    mm = re.match(r"([\w.+-]+:(?:[\w.+-]+:)*)//(?:[^@\s'\"]{0,512}@)?([^/:?#\s@]+)(:\d+)?", url)
+    return f"{mm.group(1)}//{mm.group(2)}{mm.group(3) or ''}" if mm else redact(url)[:60]
+
+
+def sanitize(obj):
+    """Final pass over everything written out: no string leaves the scan without redaction."""
+    if isinstance(obj, dict):
+        return {k: sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize(v) for v in obj]
+    return redact(obj) if isinstance(obj, str) and re.search(r"@|[=:]", obj) else obj
 
 
 def slug(s):
@@ -208,6 +316,8 @@ class Repo:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.files, self.truncated, self._cache = [], False, {}
+        self._read = self._cached = 0
+        self.budget_hit = False
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and (not d.startswith(".") or d == ".github")
                                  and not os.path.islink(os.path.join(dirpath, d)))
@@ -220,15 +330,29 @@ class Repo:
                     self.truncated = True
                     return
 
+    CACHE_BYTES = 64 * 1024 * 1024   # small, often re-read files (manifests, config) are cached up to this
+    READ_BUDGET = 512 * 1024 * 1024   # total bytes read per run; past it, files read as empty (reported)
+
     def text(self, rel):
         if rel in self._cache:
             return self._cache[rel]
         p = self.root / rel
         try:
-            t = p.read_text(encoding="utf-8", errors="replace") if p.stat().st_size <= MAX_BYTES else ""
+            st = p.lstat()
+            # regular files only: a FIFO or device named package.json would block the scan forever
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES or self._read + st.st_size > self.READ_BUDGET:
+                if stat.S_ISREG(st.st_mode) and st.st_size <= MAX_BYTES:
+                    self.budget_hit = True
+                t = ""
+            else:
+                with open(p, "rb") as fh:
+                    t = fh.read(MAX_BYTES).decode("utf-8", errors="replace")
+                self._read += len(t)
         except OSError:
             t = ""
-        self._cache[rel] = t
+        if self._cached + len(t) <= self.CACHE_BYTES:
+            self._cache[rel] = t
+            self._cached += len(t)
         return t
 
     def under(self, d):
@@ -241,11 +365,46 @@ def parent(rel):
     return "" if p == "." else p
 
 
+def strip_blocks(text, tags):
+    """Remove <tag>...</tag> blocks in linear time (a regex with .*? is quadratic on unclosed tags)."""
+    for tag in tags:
+        text = strip_between(text, f"<{tag}>", f"</{tag}>")
+    return text
+
+
+def strip_between(text, open_t, close_t):
+    out, i = [], 0
+    while True:
+        j = text.find(open_t, i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        k = text.find(close_t, j)
+        if k < 0:  # unclosed: drop the rest
+            out.append(text[i:j])
+            break
+        out.append(text[i:j])
+        i = k + len(close_t)
+    return "".join(out)
+
+
+def dget(d, key):
+    """d[key] if it is a mapping, else {} (YAML from the wild can put a list or a scalar anywhere)."""
+    v = d.get(key) if isinstance(d, dict) else None
+    return v if isinstance(v, dict) else {}
+
+
 def yaml_docs(text):
+    out = []
     try:
-        return [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
-    except yaml.YAMLError:
-        return []
+        for d in yaml.load_all(text, Loader=YAML_LOADER):
+            if isinstance(d, dict) and d.get("kind") == "List" and isinstance(d.get("items"), list):
+                out += [i for i in d["items"] if isinstance(i, dict)]
+            elif isinstance(d, dict):
+                out.append(d)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        pass
+    return out
 
 
 def line_of(text, idx):
@@ -266,6 +425,8 @@ class Discovery:
     # ---------- helpers
     def add_comp(self, cid, **kw):
         cid = slug(cid)
+        if cid in RESERVED_IDS:  # actors and zones own these ids
+            cid = f"{cid}-svc"
         if cid in self.comps:
             c = self.comps[cid]
             for k, v in kw.items():
@@ -322,10 +483,18 @@ class Discovery:
             if not eco:
                 continue
             d = parent(f)
-            m = self.modules.setdefault(d, {"dir": d, "ecos": set(), "manifests": [], "deps": "", "caps": {}})
+            m = self.modules.setdefault(d, {"dir": d, "ecos": set(), "manifests": [], "deps": "", "raw": "", "caps": {}})
             m["ecos"].add(eco)
             m["manifests"].append(f)
-            m["deps"] += "\n" + self.r.text(f)
+            raw = self.r.text(f)
+            m["raw"] += "\n" + raw
+            m["deps"] += "\n" + dep_text(f, raw)
+        # examples, tests, fixtures and docs are not part of the system (unless that is all the repo has)
+        skip = {d for d in self.modules if NON_APP_DIR_RE.search(d)}
+        if skip and len(skip) < len(self.modules):
+            for d in skip:
+                self.notes["skipped"].append(f"`{d}`")
+                del self.modules[d]
         for d, m in self.modules.items():
             m["src"] = [f for f in self.r.under(d) if PurePosixPath(f).suffix in SOURCE_EXT and not self._in_child_module(f, d)]
             m["aggregator"] = (("<modules>" in m["deps"] or '"workspaces"' in m["deps"] or "include(" in m["deps"]
@@ -343,7 +512,12 @@ class Discovery:
         return False
 
     def _module_name(self, m):
-        t = re.sub(r"(?s)<(parent|dependencies|dependencyManagement|build|profiles|pluginManagement|modules)>.*?</\1>", "", m["deps"])
+        csproj = [f for f in m["manifests"] if f.endswith(".csproj")]
+        if csproj:
+            mm = re.search(r"<AssemblyName>([\w.-]+)</AssemblyName>", m["raw"])
+            return mm.group(1) if mm else PurePosixPath(csproj[0]).stem
+        t = strip_blocks(m["raw"], ("parent", "dependencies", "dependencyManagement", "build", "profiles",
+                                    "pluginManagement", "modules"))
         for pat in (r"<artifactId>([\w.-]+)</artifactId>", r'"name"\s*:\s*"(@?[\w./-]+)"', r'(?m)^name\s*=\s*"([\w.-]+)"',
                     r"(?m)^module\s+([\w./-]+)"):
             mm = re.search(pat, t)
@@ -389,49 +563,97 @@ class Discovery:
         caps["main"] = bool(re.search(r"@SpringBootApplication|public static void main\(|if __name__ == ['\"]__main__['\"]|"
                                       r"^package main\b|uvicorn\.run|app\.listen\(|createServer\(|FastAPI\(|Flask\(", src(), re.M))
         caps["mcp_server"] = bool(caps["mcp"]) and bool(re.search(r"FastMCP\(|mcp\.server|McpServer|new Server\(|"
-                                                                   r"@modelcontextprotocol/sdk/server|McpSyncServer|@Tool\b", src()))
+                                                                   r"@modelcontextprotocol/(sdk/)?server|McpSyncServer|@Tool\b|"
+                                                                   r"@server\.list_tools", src()))
         caps["mcp_client"] = bool(caps["mcp"]) and bool(re.search(r"ClientSession|McpClient|@modelcontextprotocol/sdk/client|"
                                                                    r"stdio_client|streamablehttp_client", src()))
         return caps
 
     # ---------- deployables: compose, k8s, terraform
+    def _compose_services(self, f):
+        services = {}
+        for doc in yaml_docs(self.r.text(f)):
+            sv = doc.get("services")
+            if isinstance(sv, list):  # unusual list form: [{name: svc}, ...]
+                sv = {k: v for item in sv if isinstance(item, dict) for k, v in item.items()}
+            if isinstance(sv, dict):
+                services.update({str(k): v for k, v in sv.items() if isinstance(v, dict)})
+        return services
+
+    def _resolve_extends(self, f, svc, index, depth=0):
+        ext = svc.get("extends")
+        if not ext or depth > 4:
+            return svc
+        ext = {"service": ext} if isinstance(ext, str) else ext if isinstance(ext, dict) else {}
+        src = f
+        if ext.get("file"):
+            src = os.path.normpath(os.path.join(parent(f), str(ext["file"]))).replace("\\", "/")
+        base = (index.get(src) or {}).get(str(ext.get("service", "")))
+        if not isinstance(base, dict):
+            return svc
+        base = self._resolve_extends(src, base, index, depth + 1)
+        merged = {**base, **{k: v for k, v in svc.items() if k != "extends"}}
+        for k in ("environment",):
+            if isinstance(base.get(k), dict) and isinstance(svc.get(k), dict):
+                merged[k] = {**base[k], **svc[k]}
+        return merged
+
     def read_compose(self):
-        files = [f for f in self.r.files if re.search(r"(^|/)(docker-)?compose[\w.-]*\.ya?ml$", f)]
+        files = [f for f in self.r.files if re.search(r"(^|/)(docker-)?compose[\w.-]*\.ya?ml$", f) and not TEST_RE.search(f)]
+        index = {f: self._compose_services(f) for f in files}
         for f in files:
-            for doc in yaml_docs(self.r.text(f)):
-                for name, svc in (doc.get("services") or {}).items():
-                    if not isinstance(svc, dict):
-                        continue
-                    image = str(svc.get("image") or "")
-                    build = svc.get("build")
-                    ctx = build if isinstance(build, str) else (build or {}).get("context") if isinstance(build, dict) else None
-                    dockerfile = build.get("dockerfile") if isinstance(build, dict) else None
-                    module = None
-                    if ctx is not None:
-                        # "context: . / dockerfile: backend/Dockerfile" builds the backend folder from the repo root
-                        hint = os.path.join(str(ctx), os.path.dirname(str(dockerfile))) if dockerfile and "/" in str(dockerfile) else str(ctx)
-                        module = os.path.normpath(os.path.join(parent(f), hint)).replace("\\", "/")
-                        module = "" if module == "." else module
-                    cid = self.add_comp(name, name=name, evidence=[f])
-                    c = self.comps[cid]
-                    labels = svc.get("labels") or []
-                    labels = [f"{k}={v}" for k, v in labels.items()] if isinstance(labels, dict) else [str(x) for x in labels]
-                    c["_compose"] = {"file": f, "image": image, "module": module, "env": svc.get("environment"),
-                                     "depends_on": svc.get("depends_on"), "ports": svc.get("ports") or [],
-                                     "routed": any(re.match(r"traefik\.(enable=true|http\.routers\.)", lb) for lb in labels),
-                                     "env_files": [os.path.normpath(os.path.join(parent(f), str(e if isinstance(e, str) else e.get("path", ""))))
-                                                   .replace("\\", "/") for e in (svc.get("env_file") if isinstance(svc.get("env_file"), list)
-                                                                                 else [svc["env_file"]] if svc.get("env_file") else [])],
-                                     "test_tool": bool(re.search(r"playwright|cypress|selenium|e2e|(^|[-_])tests?($|[-_])", name))}
-                    self.alias[name] = cid
-                    for p in svc.get("ports") or []:
-                        mm = re.match(r"(?:[\d.]+:)?(\d+)(?::\d+)?", str(p).split("/")[0])
-                        if mm and ":" in str(p):
-                            self.ports[mm.group(1)] = cid
-                    if svc.get("container_name"):
-                        self.alias[str(svc["container_name"])] = cid
-                    if svc.get("hostname"):
-                        self.alias[str(svc["hostname"])] = cid
+            for name, svc in index[f].items():
+                svc = self._resolve_extends(f, svc, index)
+                image = str(svc.get("image") or "")
+                build = svc.get("build")
+                ctx = build if isinstance(build, str) else (build or {}).get("context") if isinstance(build, dict) else None
+                dockerfile = build.get("dockerfile") if isinstance(build, dict) else None
+                module = None
+                if ctx is not None:
+                    # "context: . / dockerfile: backend/Dockerfile" builds the backend folder from the repo root
+                    hint = os.path.join(str(ctx), os.path.dirname(str(dockerfile))) if dockerfile and "/" in str(dockerfile) else str(ctx)
+                    module = os.path.normpath(os.path.join(parent(f), hint)).replace("\\", "/")
+                    module = "" if module == "." else module
+                cid = self.add_comp(name, name=name, evidence=[f])
+                c = self.comps[cid]
+                labels = svc.get("labels") or []
+                labels = [f"{k}={v}" for k, v in labels.items() if isinstance(v, (str, int, float, bool))] \
+                    if isinstance(labels, dict) else [str(x) for x in labels if isinstance(x, (str, int, float))] \
+                    if isinstance(labels, list) else []
+                env_file = svc.get("env_file")
+                env_files = env_file if isinstance(env_file, list) else [env_file] if env_file else []
+                new = {"file": f, "image": image, "module": module, "env": svc.get("environment"),
+                       "depends_on": svc.get("depends_on"), "ports": svc.get("ports") or [],
+                       "routed": any(re.match(r"traefik\.(enable=true|http\.routers\.)", lb) for lb in labels),
+                       "env_files": [os.path.normpath(os.path.join(parent(f), str(e if isinstance(e, str) else e.get("path", ""))))
+                                     .replace("\\", "/") for e in env_files if isinstance(e, (str, dict))],
+                       "test_tool": bool(re.search(r"playwright|cypress|selenium|e2e|(^|[-_])tests?($|[-_])", name))}
+                old = c.get("_compose")
+                if old:  # the same service in several compose files (base + override): merge, don't replace
+                    for k in ("image", "module"):
+                        new[k] = new[k] or old[k]
+                    env_old, env_new = old.get("env"), new.get("env")
+                    if isinstance(env_old, dict) and isinstance(env_new, dict):
+                        new["env"] = {**env_old, **env_new}
+                    elif not env_new:
+                        new["env"] = env_old
+                    new["ports"] = list(old["ports"]) + [p for p in new["ports"] if p not in old["ports"]]
+                    new["env_files"] = sorted(set(old["env_files"]) | set(new["env_files"]))
+                    new["routed"] = old["routed"] or new["routed"]
+                    new["depends_on"] = new["depends_on"] or old["depends_on"]
+                    new["file"] = old["file"]
+                cmd = " ".join(map(str, svc.get("command") or [])) if isinstance(svc.get("command"), list) else str(svc.get("command") or "")
+                new["job"] = bool(re.search(r"(^|[-_])(is-ready|wait(-for)?|healthcheck|migrat\w*|init|setup|seed|bootstrap)($|[-_])", name)
+                                  or re.search(r"pg_isready|wait-for|until\s", cmd))
+                c["_compose"] = new
+                self.alias[name] = cid
+                for p in svc.get("ports") or []:
+                    mm = re.match(r"(?:[\d.]+:)?(\d+)(?::\d+)?", str(p).split("/")[0])
+                    if mm and ":" in str(p):
+                        self.ports[mm.group(1)] = cid
+                for key in ("container_name", "hostname"):
+                    if svc.get(key):
+                        self.alias[str(svc[key])] = cid
         return files
 
     def read_k8s(self):
@@ -443,26 +665,34 @@ class Discovery:
             if "apiVersion:" not in t or "kind:" not in t:
                 continue
             for doc in yaml_docs(t):
-                kind, meta = doc.get("kind"), doc.get("metadata") or {}
+                kind, meta = doc.get("kind"), doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
                 name = meta.get("name")
-                if not name:
+                if name is None or name == "":
                     continue
+                name = str(name)
                 if kind in ("Deployment", "StatefulSet", "DaemonSet", "CronJob"):
-                    spec = doc.get("spec") or {}
-                    tpl = (spec.get("jobTemplate", {}).get("spec", {}) if kind == "CronJob" else spec).get("template", {})
-                    containers = (tpl.get("spec") or {}).get("containers") or []
-                    image = containers[0].get("image", "") if containers else ""
-                    found.append({"name": name, "kind": kind, "image": image, "file": f,
-                                  "env": [e for c in containers for e in (c.get("env") or [])]})
+                    spec = dget(doc, "spec")
+                    tpl = dget(dget(dget(spec, "jobTemplate"), "spec") if kind == "CronJob" else spec, "template")
+                    containers = [c for c in (dget(tpl, "spec").get("containers") or []) if isinstance(c, dict)] \
+                        if isinstance(dget(tpl, "spec").get("containers"), list) else []
+                    image = str(containers[0].get("image") or "") if containers else ""
+                    labels = dget(dget(tpl, "metadata"), "labels")
+                    found.append({"name": name, "kind": kind, "image": image, "file": f, "labels": labels,
+                                  "env": [e for c in containers if isinstance(c, dict) for e in (c.get("env") or [])]})
                 elif kind == "Service":
                     self.alias.setdefault(name, None)
-                    found.append({"name": name, "kind": "Service", "file": f})
+                    spec = dget(doc, "spec")
+                    found.append({"name": name, "kind": "Service", "file": f, "selector": dget(spec, "selector"),
+                                  "exposed": spec.get("type") in ("LoadBalancer", "NodePort")})
                 elif kind == "Ingress":
-                    for rule in (doc.get("spec") or {}).get("rules") or []:
-                        for p in ((rule.get("http") or {}).get("paths") or []):
-                            svc = ((p.get("backend") or {}).get("service") or {}).get("name") or (p.get("backend") or {}).get("serviceName")
+                    rules = dget(doc, "spec").get("rules")
+                    for rule in rules if isinstance(rules, list) else []:
+                        paths = dget(dget(rule, "http"), "paths") if isinstance(rule, dict) else []
+                        for p in paths if isinstance(paths, list) else []:
+                            be = dget(p, "backend")
+                            svc = dget(be, "service").get("name") or be.get("serviceName")
                             if svc:
-                                found.append({"name": svc, "kind": "Ingress", "file": f, "host": rule.get("host")})
+                                found.append({"name": str(svc), "kind": "Ingress", "file": f, "host": rule.get("host")})
         return found
 
     def read_terraform(self):
@@ -471,12 +701,16 @@ class Discovery:
             if not f.endswith(".tf"):
                 continue
             t = self.r.text(f)
+            end = 0
             for mm in re.finditer(r'resource\s+"([\w]+)"\s+"([\w-]+)"\s*\{', t):
+                if mm.start() < end:  # inside the previous block (or after an unclosed one): one pass over the file
+                    continue
                 rtype, rname = mm.group(1), mm.group(2)
                 depth, i = 1, mm.end()
                 while i < len(t) and depth:
                     depth += {"{": 1, "}": -1}.get(t[i], 0)
                     i += 1
+                end = i
                 block = t[mm.end(): i]
                 res.append({"type": rtype, "name": rname, "file": f, "line": line_of(t, mm.start()), "block": block})
         return res
@@ -494,6 +728,10 @@ class Discovery:
             if not cm:
                 continue
             mod = cm["module"]
+            if cm.get("job"):  # init / migration / readiness containers run once: not part of the runtime architecture
+                c.update(kind="service", layer="platform", tech=f"one-off job ({cm['image'] or 'built'})",
+                         responsibility="Init / migration / readiness job (dev or deploy-time)")
+                continue
             if cm["test_tool"]:  # e2e/test runners are dev tooling: they don't own the module they build from
                 c.update(kind="service", layer="platform", tech=c.get("tech") or "Test runner",
                          responsibility="End-to-end / integration test runner (dev)")
@@ -504,7 +742,10 @@ class Discovery:
                     mapped_modules.add(m["dir"])
                     self._apply_module(cid, m)
                 else:  # built from a folder that is not a code module (e.g. docker/grafana)
-                    self._apply_image(cid, f"{cm['image']} {c['name']} {mod}", cm["file"], label=f"built from {mod}/")
+                    self._apply_image(cid, f"{cm['image']} {c['name']} {PurePosixPath(mod).name}", cm["file"],
+                                      label=f"built from {mod}/")
+            elif cm["image"] and any(re.search(pat, cm["image"], re.I) for pat, *_ in IMAGE_KINDS):
+                self._apply_image(cid, cm["image"], cm["file"])  # infrastructure image: never a code module
             elif cm["image"]:
                 m = self._module_by_image(cm["image"]) or self._module_by_name(c["name"])
                 if m and m["dir"] not in mapped_modules:
@@ -532,10 +773,20 @@ class Discovery:
                     self.comps[cid]["responsibility"] = self.comps[cid]["responsibility"] or "Scheduled job"
                 self.comps[cid]["_k8s_env"] = w.get("env")
                 self.comps[cid]["_k8s_file"] = w["file"]
-            elif w["kind"] == "Ingress" and (self.alias.get(w["name"]) or slug(w["name"])) in self.comps:
+            elif (w["kind"] == "Ingress" or w.get("exposed")) and (self.alias.get(w["name"]) or slug(w["name"])) in self.comps:
                 c = self.comps[self.alias.get(w["name"]) or slug(w["name"])]
                 c["_exposed"] = True
                 c["evidence"] = sorted(set(c["evidence"]) | {w["file"]})
+        workloads = [w for w in k8s if w["kind"] in ("Deployment", "StatefulSet", "DaemonSet")]
+        for svc in [w for w in k8s if w["kind"] == "Service" and w.get("selector")]:
+            for w in workloads:  # a Service selecting a workload: its name is an alias, and LB/NodePort exposes it
+                if isinstance(w.get("labels"), dict) and all(w["labels"].get(k) == v for k, v in svc["selector"].items()):
+                    wid = self.alias.get(w["name"]) or slug(w["name"])
+                    if wid in self.comps:
+                        self.alias.setdefault(svc["name"], wid)
+                        if svc.get("exposed"):
+                            self.comps[wid]["_exposed"] = True
+                            self.comps[wid]["evidence"] = sorted(set(self.comps[wid]["evidence"]) | {svc["file"]})[:12]
         if k8s:
             self.deployment["kubernetes"] = f"{len([w for w in k8s if w['kind'] != 'Service'])} workload/ingress objects"
 
@@ -543,7 +794,9 @@ class Discovery:
         for d, m in sorted(self.modules.items()):
             if d in mapped_modules or m["aggregator"] or not m["src"]:
                 continue
-            if d == "" and len(self.modules) > 1 and not m["caps"]["framework"] and not any(
+            c0 = m["caps"]
+            if d == "" and len(self.modules) > 1 and not (c0["framework"] or c0["agent"] or c0["llm"] or c0["mcp_server"]) \
+                    and not any(
                     PurePosixPath(f).name.startswith("Dockerfile") for f in self.r.files if "/" not in f):
                 self.notes["libraries"].append("`.` (repository tooling and workspace root)")
                 continue
@@ -565,14 +818,20 @@ class Discovery:
                 self._apply_module(cid, m)
 
         # terraform resources
-        for res in tf[:60]:
+        relevant = []
+        for res in tf:
             match = next(((k, lbl) for pre, k, lbl in TF_KINDS if res["type"].startswith(pre)), None)
-            if not match or res["type"].endswith(("_policy", "_attachment", "_notification", "_public_access_block",
+            if match and not res["type"].endswith(("_policy", "_attachment", "_notification", "_public_access_block",
                                                    "_versioning", "_lifecycle_configuration", "_server_side_encryption_configuration",
                                                    "_ownership_controls", "_acl", "_listener", "_target_group", "_rule")):
-                continue
-            kind, label = match
-            cid = self.add_comp(f"{res['name']}-{kind}" if res["name"] in self.comps else res["name"],
+                relevant.append((res, match))
+        if len(relevant) > 60:
+            self.notes["lld"].append(f"Terraform: {len(relevant) - 60} more resources not drawn")
+        for res, (kind, label) in relevant[:60]:
+            rid = slug(res["name"])
+            if rid in self.comps or rid in RESERVED_IDS:
+                rid = slug(f"{res['name']}-{res['type'].split('_', 1)[-1]}")
+            cid = self.add_comp(rid,
                                 name=f"{res['name']} ({label})", kind=kind, tech=label,
                                 layer="data" if kind in DATA_KINDS else "cloud",
                                 responsibility=f"Terraform-managed {label}", evidence=[f"{res['file']}#L{res['line']}"])
@@ -622,9 +881,15 @@ class Discovery:
     def _is_app(self, m):
         c = m["caps"]
         fw = {k for k, _ in c["framework"]}
-        has_docker = any(f for f in self.r.under(m["dir"]) if PurePosixPath(f).name.startswith("Dockerfile"))
-        return bool(c["main"] or has_docker or fw - {"react", "vue"} or c["mcp_server"]
-                    or (fw & {"react", "vue"} and '"scripts"' in m["deps"]))
+        files = self.r.under(m["dir"])
+        has_docker = any(PurePosixPath(f).name.startswith("Dockerfile") for f in files)
+        names = {PurePosixPath(f).name for f in files}
+        vite_lib = any(re.search(r"\blib\s*:\s*\{", self.r.text(f)) for f in files if PurePosixPath(f).name.startswith("vite.config"))
+        ui_app = bool(fw & {"react", "vue", "svelte"}) and not vite_lib and (
+            any(n.startswith(("next.config", "vite.config", "nuxt.config", "angular.json", "svelte.config")) for n in names)
+            or "index.html" in names or re.search(r'"(dev|start)"\s*:\s*"[^"]*(next|vite|react-scripts|webpack serve|nuxt|ng serve)',
+                                                  m["deps"]))
+        return bool(c["main"] or has_docker or (fw - {"react", "vue", "svelte"}) or c["mcp_server"] or ui_app)
 
     def _apply_image(self, cid, image, evidence_file, label=None):
         c = self.comps[cid]
@@ -806,11 +1071,14 @@ class Discovery:
                     texts.append((ef, self.r.text(ef), True))
             if cm and cm.get("env"):
                 env = cm["env"]
-                env_text = "\n".join(f"{k}={v}" for k, v in env.items()) if isinstance(env, dict) else "\n".join(map(str, env))
+                env_text = "\n".join(f"{k}={v}" for k, v in env.items() if isinstance(v, (str, int, float, bool))) \
+                    if isinstance(env, dict) else "\n".join(str(e) for e in env if isinstance(e, (str, int, float))) \
+                    if isinstance(env, list) else ""
                 texts.append((cm["file"], env_text, False))
             if c.get("_k8s_env"):
                 texts.append((c["_k8s_file"], "\n".join(f"{e.get('name')}={e.get('value', '')}" for e in c["_k8s_env"]
-                                                      if isinstance(e, dict)), False))
+                                                      if isinstance(e, dict) and isinstance(e.get("value", ""), (str, int, float))),
+                               False))
             mdir = c.get("_module")
             if mdir is not None and mdir in self.modules:
                 m = self.modules[mdir]
@@ -819,7 +1087,17 @@ class Discovery:
                 for f in [x for x in m["src"] if not TEST_RE.search(x)][:1500]:
                     texts.append((f, self.r.text(f), True))
             for f, t, real in texts:
+                t = strip_comments(t, f) if real else t
                 ev = (lambda i, f=f, t=t, real=real: f"{f}#L{line_of(t, i)}" if real else f)
+                is_config = not real or bool(CONFIG_RE.search(f))
+                if is_config:  # "<service>:<port>" without a scheme, e.g. PRODUCT_CATALOG_SERVICE_ADDR=catalog:3550
+                    for mm in re.finditer(r"(?<![\w./@:-])([A-Za-z][\w.-]*):(\d{2,5})\b", t):
+                        tid = self._resolve(mm.group(1), mm.group(2), alias_lc)
+                        if tid and tid != cid and mm.group(1).lower() not in ("localhost", "127.0.0.1"):
+                            tk = self.comps[tid]["kind"]
+                            proto = KIND_PROTO.get(tk) or ("gRPC" if self._speaks_grpc(tid) else "TCP (verify protocol)")
+                            self.add_flow(cid, tid, proto, [ev(mm.start())], "high" if real else "medium",
+                                          f"configured address {mm.group(1)}:{mm.group(2)}")
                 for mm in URL_RE.finditer(t):
                     scheme, host, port = mm.group(1).lower(), mm.group(2), mm.group(3)
                     tid = self._resolve(host, port, alias_lc)
@@ -839,7 +1117,7 @@ class Discovery:
                     if tid and tid != cid:
                         self.add_flow(cid, tid, "HTTP (Feign client)", [ev(mm.start())], "high", "declarative REST client")
                 # localhost:PORT (frontend dev proxies, env)
-                for mm in re.finditer(r"localhost:(\d{2,5})", t):
+                for mm in re.finditer(r"localhost:(\d{2,5})", t if is_config else ""):
                     tid = self.ports.get(mm.group(1))
                     if tid and tid != cid and (c["kind"] == "ui" or CONFIG_RE.search(f)):
                         self.add_flow(cid, tid, "HTTP", [ev(mm.start())], "low",
@@ -869,6 +1147,16 @@ class Discovery:
             if c["kind"] == "mcp-server":
                 self.add_flow("ai-client", c["id"], "MCP", c["evidence"][:1], "medium", "MCP tool calls")
 
+    def _speaks_grpc(self, cid):
+        c = self.comps.get(cid) or {}
+        if any(i.get("style") == "grpc" for i in c.get("interfaces", [])):
+            return True
+        key = re.sub(r"[^a-z0-9]", "", c.get("name", "").lower())
+        if not hasattr(self, "_proto_services"):
+            self._proto_services = {re.sub(r"[^a-z0-9]", "", n.lower()) for f in self.r.files if f.endswith(".proto")
+                                    for n in re.findall(r"service\s+(\w+)\s*\{", self.r.text(f))}
+        return bool(key) and any(key == p or key.startswith(p) or p.startswith(key) for p in self._proto_services)
+
     def _resolve(self, host, port, alias_lc):
         h = host.lower()
         if h in ("localhost", "127.0.0.1", "0.0.0.0"):  # noqa: S104 (hostname comparison, not a bind)
@@ -893,8 +1181,9 @@ class Discovery:
             enc = "TLS (configured)"
         elif scheme in ("http", "ws") or (scheme in ("jdbc", "postgres", "postgresql", "mysql", "redis", "amqp") and not re.search(r"ssl", window, re.I)):
             enc = "none (plain " + ("HTTP" if scheme in ("http", "ws") else "connection") + " in config)"
-        conf = "high" if "#L" in evidence else "medium"
-        self.add_flow(a, b, proto, [evidence], conf, f"configured endpoint {redact(url)[:60]}", auth=auth, encryption=enc)
+        local = mm.group(2).lower() in ("localhost", "127.0.0.1", "0.0.0.0")  # noqa: S104
+        conf = "low" if local else "high" if "#L" in evidence else "medium"
+        self.add_flow(a, b, proto, [evidence], conf, f"configured endpoint {endpoint_label(url)}", auth=auth, encryption=enc)
 
     def _messaging_flows(self):
         brokers = {k: [c["id"] for c in self.comps.values() if (c.get("tech") or "").startswith(k)] for k in ("Kafka", "RabbitMQ")}
@@ -1042,6 +1331,8 @@ class Discovery:
             for mm in re.finditer(r"@(?:\w+\.)?tool\([^)]*\)\s*\n\s*(?:async\s+)?def\s+(\w+)", t):
                 tools.append((mm.group(1), f, line_of(t, mm.start())))
             for mm in re.finditer(r"\.(?:tool|registerTool)\(\s*['\"]([\w.-]+)['\"]", t):
+                tools.append((mm.group(1), f, line_of(t, mm.start())))
+            for mm in re.finditer(r"\bTool\(\s*name\s*=\s*['\"]([\w.-]+)['\"]", t):
                 tools.append((mm.group(1), f, line_of(t, mm.start())))
             for mm in re.finditer(r"@Tool\([^)]*\)\s*(?:public\s+)?[\w<>,\s]+\s+(\w+)\(", t):
                 tools.append((mm.group(1), f, line_of(t, mm.start())))
@@ -1230,7 +1521,8 @@ class Discovery:
                      {"id": "data", "name": "Data", "trust": 3}]
         model = {
             "meta": {"name": self.name, "version": f"@{source['ref'][:7]}" if source.get("ref") else "working copy", "mode": "as-is",
-                     "level": "lld" if any(c.get("parent") for c in comps) else "hla", "status": "draft",
+                     "level": "lld" if any(c.get("parent") for c in comps) and sum(1 for c in comps if not c.get("parent")) <= 40
+                     else "hla", "status": "draft",
                      "owners": ["unassigned"], "date": datetime.date.today().isoformat(), "source": source,
                      "generated_by": "archway discover.py (verify before relying on it)"},
             "context": {"problem": f"As-is architecture of {self.name}, mapped from its repository.",
@@ -1248,7 +1540,7 @@ class Discovery:
             model["deployment"] = self.deployment
         if self.sdlc:
             model["sdlc"] = self.sdlc
-        return model
+        return sanitize(model)
 
 
 # ---------------------------------------------------------------- report
@@ -1258,7 +1550,8 @@ def report(d, model, crossing_unknown, gate, source, elapsed):
     kinds = Counter(c["kind"] for c in tops)
     conf = Counter(f["confidence"] for f in model["flows"])
     lines = [f"# Discovery report: {model['meta']['name']}", "",
-             f"Source: {source.get('url') or source.get('path')}" + (f" @ `{source['ref'][:12]}`" if source.get("ref") else ""),
+             f"Source: {source.get('url') or source.get('path')}" + (f" @ `{source['ref'][:12]}`" if source.get("ref") else "")
+             + (" (with uncommitted changes)" if source.get("dirty") else ""),
              f"Scanned {len(d.r.files)} files{' (limit reached; large repo truncated)' if d.r.truncated else ''} in {elapsed:.1f}s. "
              "Nothing in the repository was executed.", "",
              "## Summary", "",
@@ -1300,7 +1593,7 @@ def resolve_source(arg, ref, workdir):
     p = Path(arg).expanduser()
     if p.exists():
         root = p.resolve()
-        src = {"path": str(root)}
+        src = {"path": root.name}  # never the absolute local path: it ends up in published pages
         try:
             run = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,  # noqa: E731
                                             timeout=10).stdout.strip()
@@ -1314,6 +1607,8 @@ def resolve_source(arg, ref, workdir):
                     src["subdir"] = sub
             if sha:
                 src["ref"] = sha
+                if run("status", "--porcelain", "--untracked-files=no", "--", "."):
+                    src["dirty"] = True  # the map shows uncommitted changes, not exactly this commit
         except (OSError, subprocess.SubprocessError):
             pass
         return root, src, None
@@ -1335,9 +1630,17 @@ def resolve_source(arg, ref, workdir):
 
 
 def normalize_url(url):
+    """Public form of a git remote: https, never with a user name, password or token in it."""
     url = re.sub(r"^git@([^:]+):", r"https://\1/", url.strip())
-    url = re.sub(r"^https://[^@/]+@", "https://", url)  # drop credentials
-    return re.sub(r"\.git$", "", url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.hostname:
+        return ""
+    host = parts.hostname + (f":{parts.port}" if parts.port and parts.scheme.lower() not in ("ssh", "git") else "")
+    scheme = "https" if parts.scheme.lower() in ("ssh", "git", "git+ssh", "http", "https") else parts.scheme.lower()
+    return re.sub(r"\.git$", "", urllib.parse.urlunsplit((scheme, host, parts.path, "", "")))
 
 
 def main():
@@ -1349,6 +1652,8 @@ def main():
     ap.add_argument("--max-children", type=int, default=8, help="LLD components per container (default 8)")
     ap.add_argument("--render", action="store_true", help="also render the live map")
     ap.add_argument("--elk", help="inline a local elk.bundled.js when rendering (offline)")
+    ap.add_argument("--mermaid", help="inline a local mermaid.min.js when rendering (offline)")
+    ap.add_argument("--public", action="store_true", help="render a shareable map (see render.py --public)")
     ap.add_argument("--keep-clone", action="store_true", help="keep the temporary clone of a remote repo")
     args = ap.parse_args()
 
@@ -1357,11 +1662,14 @@ def main():
     work = tempfile.mkdtemp(prefix="archway-discover-")
     try:
         root, source, clone = resolve_source(args.source, args.ref, work)
+        t0 = time.time()  # scan time only: clone time depends on the network, not on this tool
         name = args.name or (root.name if source.get("subdir") or not source.get("url")
                              else re.sub(r"\.git$", "", source["url"].rstrip("/").split("/")[-1]))
         repo = Repo(root)
         d = Discovery(repo, name, args.max_children)
         crossing_unknown = d.run()
+        if repo.budget_hit:
+            d.verify.append("The scan hit its read budget (512 MB); some large files were not read. Scan a subfolder for detail.")
         model = d.model(source)
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from validate_model import validate
@@ -1383,6 +1691,10 @@ def main():
             cmd = [sys.executable, str(Path(__file__).resolve().parent / "render.py"), str(out / "model.yaml"), "--out", str(out)]
             if args.elk:
                 cmd += ["--elk", args.elk]
+            if args.mermaid:
+                cmd += ["--mermaid", args.mermaid]
+            if args.public:
+                cmd += ["--public"]
             subprocess.run(cmd, check=True)
         if clone and args.keep_clone:
             kept = out / "repo"

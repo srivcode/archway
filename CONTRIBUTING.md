@@ -24,6 +24,6 @@ python tools/build_site.py && open site/index.html
 ## Style
 - Python: standard library plus PyYAML only, readable over clever.
 - Skill text: imperative, explain the reasoning, avoid all-caps rules.
-- Never add network calls to the validator or renderer. The generated page may load ELK and Mermaid from jsDelivr, and `--elk` makes it fully offline.
+- Never add network calls to the validator or renderer. The generated page may load ELK and Mermaid from jsDelivr (pinned with SRI and allowed by exact URL in the page's CSP); `--elk` plus `--mermaid` make it fully offline.
 
 By contributing you agree that your contributions are licensed under the MIT License.

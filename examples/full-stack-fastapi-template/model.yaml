@@ -98,64 +98,49 @@ components:
   - compose.yml
   tech: Python, FastAPI
   interfaces:
-  - &id001
-    name: GET /
+  - name: GET /
     style: rest
     contract: backend/app/api/routes/items.py#L13
-  - &id002
-    name: GET /{id}
+  - name: GET /{id}
     style: rest
     contract: backend/app/api/routes/items.py#L48
-  - &id003
-    name: POST /
+  - name: POST /
     style: rest
     contract: backend/app/api/routes/items.py#L61
-  - &id004
-    name: PUT /{id}
+  - name: PUT /{id}
     style: rest
     contract: backend/app/api/routes/items.py#L75
-  - &id005
-    name: DELETE /{id}
+  - name: DELETE /{id}
     style: rest
     contract: backend/app/api/routes/items.py#L99
-  - &id006
-    name: POST /login/access-token
+  - name: POST /login/access-token
     style: rest
     contract: backend/app/api/routes/login.py#L23
-  - &id007
-    name: POST /login/test-token
+  - name: POST /login/test-token
     style: rest
     contract: backend/app/api/routes/login.py#L45
-  - &id008
-    name: POST /password-recovery/{email}
+  - name: POST /password-recovery/{email}
     style: rest
     contract: backend/app/api/routes/login.py#L53
-  - &id009
-    name: POST /reset-password/
+  - name: POST /reset-password/
     style: rest
     contract: backend/app/api/routes/login.py#L77
-  - &id010
-    name: POST /password-recovery-html-content/{email}
+  - name: POST /password-recovery-html-content/{email}
     style: rest
     contract: backend/app/api/routes/login.py#L100
-  - &id011
-    name: POST /users/
+  - name: POST /users/
     style: rest
     contract: backend/app/api/routes/private.py#L23
-  - &id012
-    name: PATCH /me
+  - name: PATCH /me
     style: rest
     contract: backend/app/api/routes/users.py#L81
-  - &id013
-    name: PATCH /me/password
+  - name: PATCH /me/password
     style: rest
     contract: backend/app/api/routes/users.py#L103
-  - &id014
-    name: GET /me
+  - name: GET /me
     style: rest
     contract: backend/app/api/routes/users.py#L124
-  - &id015
-    name: DELETE /me
+  - name: DELETE /me
     style: rest
     contract: backend/app/api/routes/users.py#L132
   security_notes:
@@ -193,17 +178,6 @@ components:
   evidence:
   - frontend/package.json
   tech: TypeScript, React
-- id: emails
-  name: emails
-  layer: frontend
-  kind: ui
-  zone: edge
-  owner: unassigned
-  responsibility: User interface
-  status: existing
-  evidence:
-  - packages/react-email/package.json
-  tech: TypeScript, React
 - id: saas-sentry
   name: Sentry
   layer: cloud
@@ -231,21 +205,51 @@ components:
   parent: backend
   tech: Python, FastAPI
   interfaces:
-  - *id001
-  - *id002
-  - *id003
-  - *id004
-  - *id005
-  - *id006
-  - *id007
-  - *id008
-  - *id009
-  - *id010
-  - *id011
-  - *id012
-  - *id013
-  - *id014
-  - *id015
+  - name: GET /
+    style: rest
+    contract: backend/app/api/routes/items.py#L13
+  - name: GET /{id}
+    style: rest
+    contract: backend/app/api/routes/items.py#L48
+  - name: POST /
+    style: rest
+    contract: backend/app/api/routes/items.py#L61
+  - name: PUT /{id}
+    style: rest
+    contract: backend/app/api/routes/items.py#L75
+  - name: DELETE /{id}
+    style: rest
+    contract: backend/app/api/routes/items.py#L99
+  - name: POST /login/access-token
+    style: rest
+    contract: backend/app/api/routes/login.py#L23
+  - name: POST /login/test-token
+    style: rest
+    contract: backend/app/api/routes/login.py#L45
+  - name: POST /password-recovery/{email}
+    style: rest
+    contract: backend/app/api/routes/login.py#L53
+  - name: POST /reset-password/
+    style: rest
+    contract: backend/app/api/routes/login.py#L77
+  - name: POST /password-recovery-html-content/{email}
+    style: rest
+    contract: backend/app/api/routes/login.py#L100
+  - name: POST /users/
+    style: rest
+    contract: backend/app/api/routes/private.py#L23
+  - name: PATCH /me
+    style: rest
+    contract: backend/app/api/routes/users.py#L81
+  - name: PATCH /me/password
+    style: rest
+    contract: backend/app/api/routes/users.py#L103
+  - name: GET /me
+    style: rest
+    contract: backend/app/api/routes/users.py#L124
+  - name: DELETE /me
+    style: rest
+    contract: backend/app/api/routes/users.py#L132
 - id: backend-app
   name: app
   layer: backend
@@ -392,35 +396,6 @@ components:
   - frontend/src/lib/utils.ts
   parent: frontend
   tech: TypeScript, React
-- id: emails-ui
-  name: ui
-  layer: frontend
-  kind: ui
-  zone: edge
-  owner: unassigned
-  responsibility: 5 source files
-  status: existing
-  evidence:
-  - packages/react-email/ui/Button.tsx
-  - packages/react-email/ui/Callout.tsx
-  - packages/react-email/ui/Heading.tsx
-  - packages/react-email/ui/Layout.tsx
-  parent: emails
-  tech: TypeScript, React
-- id: emails-emails
-  name: emails
-  layer: frontend
-  kind: service
-  zone: edge
-  owner: unassigned
-  responsibility: 3 source files
-  status: existing
-  evidence:
-  - packages/react-email/emails/new_account.tsx
-  - packages/react-email/emails/reset_password.tsx
-  - packages/react-email/emails/test_email.tsx
-  parent: emails
-  tech: TypeScript, React
 flows:
 - id: F-001
   from: adminer
@@ -432,7 +407,7 @@ flows:
   description: compose depends_on
   confidence: low
   evidence:
-  - compose.yml
+  - compose.deploy.yml
 - id: F-002
   from: backend
   to: db
@@ -444,7 +419,7 @@ flows:
   confidence: medium
   evidence:
   - backend/pyproject.toml
-  - compose.yml
+  - compose.deploy.yml
 - id: F-003
   from: playwright
   to: backend
@@ -475,7 +450,7 @@ flows:
   auth: unknown (verify)
   encryption: none (plain HTTP in config)
   description: configured endpoint http://localhost:8000; localhost:8000 maps to backend's published port
-  confidence: high
+  confidence: low
   evidence:
   - frontend/.env#L1
 - id: F-006
@@ -486,7 +461,7 @@ flows:
   auth: unknown (verify)
   encryption: none (plain HTTP in config)
   description: configured endpoint http://localhost:8025; localhost:8025 maps to mailpit's published port
-  confidence: high
+  confidence: low
   evidence:
   - frontend/.env#L2
 - id: F-007
@@ -510,7 +485,7 @@ flows:
   description: reverse-proxy route (labels)
   confidence: high
   evidence:
-  - compose.yml
+  - compose.deploy.yml
 - id: F-009
   from: proxy
   to: backend
@@ -521,7 +496,7 @@ flows:
   description: reverse-proxy route (labels)
   confidence: high
   evidence:
-  - compose.yml
+  - compose.deploy.yml
 - id: F-010
   from: user
   to: proxy
@@ -691,19 +666,6 @@ flows:
   confidence: high
   evidence:
   - frontend/src/hooks/useAuth.ts
-- id: F-024
-  from: emails-emails
-  to: emails-ui
-  protocol: in-process call
-  sync: true
-  auth: n/a (in-process)
-  encryption: n/a (in-process)
-  description: 3 imports
-  confidence: high
-  evidence:
-  - packages/react-email/emails/new_account.tsx
-  - packages/react-email/emails/reset_password.tsx
-  - packages/react-email/emails/test_email.tsx
 threats: []
 decisions: []
 tests:

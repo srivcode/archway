@@ -114,7 +114,7 @@ before launch, backups that are **restore-tested**, and chaos or game days for T
 | Secrets / keys | Secrets Manager / KMS | Key Vault | Secret Manager / Cloud KMS |
 | Identity for workloads | IAM roles | Managed Identity | Workload Identity |
 | WAF / CDN | WAF / CloudFront | Front Door + WAF | Cloud Armor / Cloud CDN |
-| LLM platform | Bedrock | Azure AI Foundry | Vertex AI |
+| LLM platform | Bedrock | Microsoft Foundry (formerly Microsoft Foundry) | Vertex AI |
 
 ## 11. LLD checklist (cloud)
 

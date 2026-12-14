@@ -49,7 +49,7 @@ def test_zone_crossing_flow_without_auth_fails(model):
 
 def test_waiver_silences_flow_auth(model):
     next(f for f in model["flows"] if f["id"] == "F-06")["auth"] = "none"
-    model["waivers"].append({"rule": "flow-auth", "target": "F-06", "reason": "test"})
+    model["waivers"].append({"rule": "flow-auth", "target": "F-06", "reason": "test", "owner": "tester"})
     rep = validate(model, "hla")
     assert "flow-auth" not in rules(rep) and any(w["rule"] == "flow-auth" for w in rep.waived)
 
@@ -176,3 +176,109 @@ def test_build_skill_is_reproducible(tmp_path):
     a = build(tmp_path / "a").read_bytes()
     b = build(tmp_path / "b").read_bytes()
     assert a == b
+
+
+# ---------- validator hardening (review findings) ----------
+def _rules_after(model, level="hla"):
+    rep = validate(model, level)
+    return {i["rule"] for i in rep.errors}, rep
+
+
+def test_enums_are_case_insensitive_and_unknown_values_fail(model):
+    agent = next(c for c in model["components"] if c["id"] == "support-agent")
+    agent["kind"] = "Agent"
+    model["threats"] = [t for t in model["threats"] if t["target"] != "support-agent"]
+    rules, _ = _rules_after(model)
+    assert "agent-threats" in rules  # "Agent" no longer skips the agentic-threat rule
+    model["components"][0]["layer"] = "dta"
+    model["meta"]["mode"] = "asis"
+    model["threats"][0]["category"] = "Q"
+    rules, _ = _rules_after(model)
+    assert {"unknown-value", "threat-category"} <= rules
+
+
+def test_irreversible_mcp_server_and_capitalised_side_effects(model):
+    tool = next(c for c in model["components"] if c["id"] == "refund-propose-tool")
+    tool["side_effects"], tool["human_approval"] = "Irreversible", False
+    assert "irreversible-tool-approval" in _rules_after(model)[0]
+    tool["kind"], tool["human_approval"] = "MCP-Server", "yes"   # not the boolean true
+    assert "irreversible-tool-approval" in _rules_after(model)[0]
+
+
+def test_weak_auth_and_encryption_values_fail(model):
+    f = next(f for f in model["flows"] if f["id"] == "F-06")
+    f["auth"], f["encryption"] = "anonymous", "plaintext"
+    rules, _ = _rules_after(model)
+    assert {"flow-auth", "flow-encryption"} <= rules
+    f["auth"], f["encryption"] = "public key (mTLS client cert)", "TLS 1.3"
+    rules, _ = _rules_after(model)
+    assert "flow-auth" not in rules and "flow-encryption" not in rules
+
+
+def test_uppercase_level_runs_lld_rules(model):
+    model["sequences"] = []
+    _, rep = _rules_after(model, "LLD")
+    assert any(i["rule"] == "lld-sequences" for i in rep.warns)
+
+
+def test_waivers_need_reason_owner_and_expire(model):
+    f = next(f for f in model["flows"] if f["id"] == "F-06")
+    f["auth"] = "none"
+    model["waivers"] = [{"rule": "flow-auth", "target": "F-06"}]
+    rules, _ = _rules_after(model)
+    assert {"waiver-incomplete", "flow-auth"} <= rules
+    model["waivers"] = [{"rule": "flow-auth", "target": "F-06", "reason": "r", "owner": "o", "expires": "2001-01-01"}]
+    rules, rep = _rules_after(model)
+    assert "flow-auth" in rules and any(i["rule"] == "waiver-expired" for i in rep.warns)
+
+
+def test_malformed_input_does_not_crash():
+    rep = validate({"meta": {"name": "x"}, "components": ["oops", {"id": 7, "kind": "service"}], "flows": "nope"}, "hla")
+    assert "malformed" in {i["rule"] for i in rep.errors}
+    assert validate([], "hla").errors
+
+
+def test_drift_only_cli(tmp_path):
+    (tmp_path / "a.txt").write_text("x")
+    m = {"meta": {"name": "x", "mode": "as-is"}, "components": [{"id": "c", "evidence": ["a.txt", "gone.txt"]}]}
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps(m))
+    r = subprocess.run([sys.executable, str(SKILL / "scripts" / "validate_model.py"), str(p), "--repo", str(tmp_path),
+                        "--drift-only"], capture_output=True, text=True)
+    assert r.returncode == 1 and "gone.txt" in r.stdout and "qa-measurable" not in r.stdout
+    (tmp_path / "gone.txt").write_text("back")
+    r = subprocess.run([sys.executable, str(SKILL / "scripts" / "validate_model.py"), str(p), "--repo", str(tmp_path),
+                        "--drift-only"], capture_output=True, text=True)
+    assert r.returncode == 0
+
+
+def test_list_valued_refs_and_string_lists_do_not_crash(tmp_path):
+    m = yaml.safe_load(EXAMPLE.read_text())
+    m["components"][0]["zone"] = ["a", "b"]
+    m["components"][0]["evidence"] = "src/main.py"
+    m["flows"][0]["from"] = {"x": 1}
+    rep = validate(m, "hla")
+    assert sum(1 for e in rep.errors if e["rule"] == "malformed") == 2
+
+
+def test_evidence_with_brackets_is_a_literal_path(tmp_path):
+    (tmp_path / "app" / "[slug]").mkdir(parents=True)
+    (tmp_path / "app" / "[slug]" / "page.tsx").write_text("x")
+    assert check_evidence({"components": [{"id": "w", "evidence": ["app/[slug]/page.tsx#L1"]}]}, tmp_path) == []
+    assert check_evidence({"components": [{"id": "w", "evidence": "app/missing.tsx"}]}, tmp_path) == [("w", "app/missing.tsx")]
+
+
+def test_evidence_through_a_symlink_out_of_the_repo_is_drift(tmp_path):
+    (tmp_path / "rootlink").symlink_to("/")
+    assert check_evidence({"components": [{"id": "x", "evidence": ["rootlink/etc/hostname"]}]}, tmp_path) != []
+
+
+def test_flow_ids_cannot_inject_mermaid(tmp_path):
+    m = yaml.safe_load(EXAMPLE.read_text())
+    m["flows"][0]["id"] = 'F-1"| n_x\nclick n_api href "javascript:alert(1)"\n%%'
+    p = tmp_path / "m.yaml"
+    p.write_text(yaml.safe_dump(m))
+    subprocess.run([sys.executable, str(SKILL / "scripts" / "render.py"), str(p), "--out", str(tmp_path / "o")], check=True,
+                   capture_output=True)
+    md = (tmp_path / "o" / "ARCHITECTURE.md").read_text()
+    assert "\nclick n_api" not in md and 'javascript:alert(1)"\n' not in md

@@ -20,7 +20,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from validate_model import load, validate  # noqa: E402
+from validate_model import Report, load, normalize, validate  # noqa: E402
 
 STATUS_STYLE = {
     "new": "fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px",
@@ -44,7 +44,8 @@ def mid(s):
 
 
 def esc(s):
-    return str(s or "").replace('"', "'").replace("\n", " ")
+    """Mermaid label text: no quotes, line breaks or pipes that could close the label and start new statements."""
+    return re.sub(r"[\r\n\t]+", " ", str(s or "")).replace('"', "'").replace("|", "/")
 
 
 def cell(v):
@@ -140,7 +141,7 @@ class Model:
         arrow = "-.->" if f.get("sync") is False or f.get("_removed") else "-->"
         if f.get("_removed"):
             label = "REMOVED " + label
-        return f'{mid(a)} {arrow}|"{f["id"]} {label}"| {mid(b)}'
+        return f'{mid(a)} {arrow}|"{esc(f.get("id"))} {label}"| {mid(b)}'
 
     # ---- views ----
     def context_view(self):
@@ -220,7 +221,7 @@ def mermaid(code):
     return f"```mermaid\n{code}\n```\n"
 
 
-def build_markdown(m, report, level, baseline_name=None):
+def build_markdown(m, report, level, baseline_name=None, public=False):
     d = m.d
     meta = d.get("meta") or {}
     ctx = d.get("context") or {}
@@ -302,6 +303,12 @@ def build_markdown(m, report, level, baseline_name=None):
         w(table(["Id", "Kind", "Autonomy", "Tools", "Model", "Side effects", "Human approval"],
                 [[c["id"], c.get("kind"), c.get("autonomy", ""), c.get("tools", ""), c.get("model", ""),
                   c.get("side_effects", ""), c.get("human_approval", "")] for c in agents]))
+        ident = [c for c in agents if any(c.get(k) for k in ("identity", "acts_on_behalf_of", "scopes", "region",
+                                                                 "retention", "slo"))]
+        if ident:
+            w(table(["Id", "Identity", "On behalf of", "Scopes", "Region", "Retention", "SLO"],
+                    [[c["id"], c.get("identity", ""), c.get("acts_on_behalf_of", ""), c.get("scopes", ""),
+                      c.get("region", ""), c.get("retention", ""), c.get("slo", "")] for c in ident]))
 
     w("## 9. Flows and trust boundaries\n")
     rows = []
@@ -342,11 +349,16 @@ def build_markdown(m, report, level, baseline_name=None):
         if a.get("drivers") or a.get("affects"):
             w(f"_Drivers:_ {cell(a.get('drivers', []))} · _Affects:_ {cell(a.get('affects', []))}\n")
 
-    w("## 13. Threat model\n")
-    th = d.get("threats") or []
+    if public:
+        w("## 13. Threat model\n")
+        w("_Omitted from this public version._\n")
+    else:
+        w("## 13. Threat model\n")
+    th = [] if public else (d.get("threats") or [])
     sev = {"high": 0, "medium": 1, "low": 2}
     th = sorted(th, key=lambda t: (sev.get(str(t.get("residual")).lower(), 3), t.get("id")))
-    w(table(["Id", "Target", "Category", "Threat", "L / I", "Controls", "Residual", "Owner", "Tests"],
+    if not public:
+        w(table(["Id", "Target", "Category", "Threat", "L / I", "Controls", "Residual", "Owner", "Tests"],
             [[t.get("id"), t.get("target"), t.get("category"), t.get("description"),
               f"{t.get('likelihood', '?')} / {t.get('impact', '?')}", t.get("controls"), t.get("residual"),
               t.get("owner", ""), t.get("tests", "")] for t in th]))
@@ -372,6 +384,17 @@ def build_markdown(m, report, level, baseline_name=None):
                 [[t["id"], t.get("type"), t.get("stage", ""), t.get("verifies"), t.get("description")]
                  for t in d["tests"]]))
 
+    if d.get("transitions"):
+        w("### Transition plan\n")
+        for tr in d["transitions"]:
+            w(f"**{cell(tr.get('id'))} {cell(tr.get('title', ''))}**\n")
+            w("\n".join(f"{i}. {cell(x)}" for i, x in enumerate(tr.get("steps") or [], 1)) + "\n")
+            w(f"- **Rollback:** {cell(tr.get('rollback', 'not stated'))}\n- **Affects:** {cell(tr.get('affects', ''))}\n")
+    if d.get("compliance") and not public:
+        w("### Compliance mapping\n")
+        w(table(["Framework", "Requirement", "Controls", "Evidence"],
+                [[x.get("framework"), x.get("requirement"), x.get("controls"), x.get("evidence")] for x in d["compliance"]]))
+
     w("## 16. Traceability\n")
     w("Driver → decisions → components → threats on those components → tests.\n")
     decisions = d.get("decisions") or []
@@ -395,6 +418,8 @@ def build_markdown(m, report, level, baseline_name=None):
             ["Components changed", [f"{c} ({', '.join(f)})" for c, f in dl["changed"]]],
             ["Flows added", dl["flows_added"]], ["Flows removed", dl["flows_removed"]]]))
 
+    if public:
+        return "\n".join(out)
     w("## Validation\n")
     w(f"Gate **{level.upper()}**: {len(report.errors)} error(s), {len(report.warns)} warning(s), "
       f"{len(report.waived)} waived.\n")
@@ -464,6 +489,27 @@ def md_body(md):
 ASSETS = HERE.parent / "assets"
 ELK_CDN = "https://cdn.jsdelivr.net/npm/elkjs@0.12.2/lib/elk.bundled.js"
 ELK_SRI = "sha384-G7RH8ez7kpffN3O+tRxwnt/61VCdW5K2Ul6vdYDqeTaTn4qE2hfnIQhqVgjN6eXJ"  # pinned file hash
+MERMAID_CDN = "https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js"  # SRI lives in viewer.js
+
+
+def public_view(data):
+    """A shareable copy: no threat model, waivers, evidence paths, auth/encryption details, security notes,
+    source URL or validation findings. Use for audiences outside the team that owns the system."""
+    d = json.loads(json.dumps(data, default=str))
+    for k in ("threats", "waivers", "compliance"):
+        d.pop(k, None)
+    (d.get("meta") or {}).pop("source", None)
+    for c in d.get("components") or []:
+        for k in ("evidence", "security_notes", "human_approval", "identity", "scopes", "tenancy"):
+            c.pop(k, None)
+        for i in c.get("interfaces") or []:
+            i.pop("contract", None)
+    for f in d.get("flows") or []:
+        for k in ("auth", "encryption", "evidence"):
+            f.pop(k, None)
+    if isinstance(d.get("sdlc"), dict):
+        d["sdlc"].pop("security_tools", None)
+    return d
 
 
 def build_view(m, data, report, level):
@@ -478,7 +524,7 @@ def build_view(m, data, report, level):
     return view
 
 
-def page(m, data, report, level, md, title, live=False, elk_path=None):
+def page(m, data, report, level, md, title, live=False, elk_path=None, mermaid_path=None):
     view = build_view(m, data, report, level)
     # Escape <, > and & so no model text can end the script block or open a comment/CDATA state.
     payload = (json.dumps(view, default=str)
@@ -490,14 +536,17 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
         elk_tag = f"<script>{elk}</script>"
     else:
         elk_tag = f'<script src="{ELK_CDN}" integrity="{ELK_SRI}" crossorigin="anonymous"></script>'
+    mermaid = Path(mermaid_path).read_text(encoding="utf-8").replace("</script", "<\\/script") if mermaid_path else None
+    mermaid_tag = f"<script>{mermaid}</script>" if mermaid else ""
     meta = data.get("meta") or {}
     live_js = f'window.__LIVE__={"true" if live else "false"};'
-    inline_scripts = [live_js, js] + ([elk] if elk_path else [])
+    inline_scripts = [live_js, js] + ([elk] if elk_path else []) + ([mermaid] if mermaid else [])
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode("utf-8")).digest()).decode() + "'"
                       for x in inline_scripts)
     # Defence in depth: only our own inline scripts and pinned jsDelivr files may run; no network calls
     # except the live-reload stream, no forms, no plugins, no <base> tricks.
-    csp = (f"default-src 'none'; script-src {hashes} https://cdn.jsdelivr.net; style-src 'unsafe-inline'; "
+    cdn = " ".join(u for u, local in ((ELK_CDN, elk_path), (MERMAID_CDN, mermaid)) if not local)
+    csp = (f"default-src 'none'; script-src {hashes} {cdn}; style-src 'unsafe-inline'; "
            f"img-src data: blob:; font-src data:; connect-src {chr(39) + 'self' + chr(39) if live else chr(39) + 'none' + chr(39)}; "
            "base-uri 'none'; form-action 'none'; object-src 'none'")
     ok = not report.errors
@@ -506,7 +555,7 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
         gate = (f'<span class="chip {"ok" if not todo else "warn"}">🔎 as-is map · '
                 f'{todo} item{"s" if todo != 1 else ""} to verify</span>')
     else:
-        gate = (f'<span class="chip {"ok" if ok else "bad"}">{"✔" if ok else "✖"} {level.upper()} gate · '
+        gate = (f'<span class="chip {"ok" if ok else "bad"}">{"✔" if ok else "✖"} {html.escape(level.upper())} gate · '
                 f'{len(report.errors)} errors · {len(report.warns)} warnings</span>')
     chips = "".join(f'<span class="chip">{html.escape(str(v))}</span>' for v in
                     (meta.get("mode"), meta.get("status"),
@@ -519,32 +568,34 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
 <title>{html.escape(title)}</title>
 <style>{css}</style>
 {elk_tag}
+{mermaid_tag}
 </head><body>
 <div class="app">
 <header class="top"><h1>{html.escape(meta.get("name", "Architecture"))}</h1>{chips}{gate}
 <span class="chip live" id="liveChip" style="display:none">live</span>
-<div class="tabs"><button class="on" data-t="map">Live map</button><button data-t="doc">Document</button></div></header>
+<div class="tabs" role="tablist" aria-label="View"><button class="on" role="tab" aria-selected="true" aria-controls="main" data-t="map">Live map</button><button role="tab" aria-selected="false" aria-controls="doc" tabindex="-1" data-t="doc">Document</button></div></header>
 <div class="toolbar" id="toolbar">
-<label class="lbl">Level</label><div class="seg" id="lvl"><button data-v="hla">HLA</button><button data-v="lld">LLD</button></div>
-<label class="lbl">Overlay</label><select id="ov"><option value="layer">Layers</option><option value="security">Security &amp; trust zones</option><option value="risk">Threat risk</option><option value="data">Data classification</option><option value="owner">Ownership</option><option value="delta">Change status</option></select>
-<div class="layerchips" id="layers"></div>
-<span id="deltaWrap" style="display:none"><label class="lbl">Compare</label> <span class="seg" id="delta"><button data-v="before">Before</button><button data-v="delta">Delta</button><button data-v="after">After</button></span></span>
+<span class="lbl" id="lvlLbl">Level</span><div class="seg" id="lvl" role="group" aria-labelledby="lvlLbl"><button data-v="hla">HLA</button><button data-v="lld">LLD</button></div>
+<label class="lbl" for="ov">Overlay</label><select id="ov"><option value="layer">Layers</option><option value="security">Security &amp; trust zones</option><option value="risk">Threat risk</option><option value="data">Data classification</option><option value="owner">Ownership</option><option value="delta">Change status</option></select>
+<div class="layerchips" id="layers" role="group" aria-label="Layers shown"></div>
+<span id="deltaWrap" style="display:none"><span class="lbl" id="dLbl">Compare</span> <span class="seg" id="delta" role="group" aria-labelledby="dLbl"><button data-v="before">Before</button><button data-v="delta">Delta</button><button data-v="after">After</button></span></span>
 <select id="scSel" aria-label="Journeys"></select>
-<button class="tb-btn danger" id="btnFail" title="Click components to simulate failure">💥 Failure sim</button>
+<button class="tb-btn danger" id="btnFail" title="Click components to simulate failure" aria-pressed="false">💥 Failure sim</button>
 <span class="spacer"></span>
 <input type="search" id="q" placeholder="Search ( / )" aria-label="Search components">
-<button class="tb-btn" id="btnLabels" title="Show all flow labels">Labels</button><button class="tb-btn" id="btnAnim" title="Animate data flows">Motion</button><button class="tb-btn" id="btnPanel" title="Details panel">Panel</button><button class="tb-btn" id="btnTheme" title="Light / dark">☾</button><button class="tb-btn" id="btnExport" title="Download the current view as SVG">⤓ SVG</button>
+<button class="tb-btn" id="btnLabels" title="Show all flow labels">Labels</button><button class="tb-btn" id="btnAnim" title="Animate data flows">Motion</button><button class="tb-btn" id="btnPanel" title="Details panel">Panel</button><button class="tb-btn" id="btnTheme" title="Light / dark" aria-label="Switch light or dark theme">☾</button><button class="tb-btn" id="btnExport" title="Download the current view as SVG" aria-label="Download the current view as SVG">⤓ SVG</button>
 </div>
 <div class="main" id="main">
-<div class="canvas"><svg id="map" role="img" aria-label="Architecture map"><g id="vp"></g></svg>
-<div class="busy" id="busy">Laying out…</div>
-<div class="zoomctl"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zfit" title="Fit (F)">⤢</button></div>
+<div class="canvas"><svg id="map" role="group" aria-roledescription="architecture map" aria-label="Architecture map: Tab moves between components and flows, Enter opens details"><g id="vp"></g></svg>
+<div class="busy" id="busy" role="status">Laying out…</div>
+<div class="note" id="note" role="status" aria-live="polite"></div>
+<div class="zoomctl"><button id="zin" title="Zoom in" aria-label="Zoom in">+</button><button id="zout" title="Zoom out" aria-label="Zoom out">−</button><button id="zfit" title="Fit (F)" aria-label="Fit to screen">⤢</button></div>
 <div class="legend" id="legend" title="Click to collapse"></div>
-<div class="minimap"><svg id="mini" width="220" height="100"></svg></div>
-<div class="banner" id="banner">Failure simulation: click components to fail or restore them</div>
-<div class="player" id="player"><div class="ph"><b id="phTitle"></b><span id="phStep"></span><button id="phPrev" title="Previous (←)">◀</button><button id="phPlay" title="Play/pause (Space)">❚❚</button><button id="phNext" title="Next (→)">▶</button><button id="phClose" title="Close (Esc)">✕</button></div><div class="cap" id="phCap"></div><div class="bar"><i id="phBar"></i></div></div>
+<div class="minimap" aria-hidden="true"><svg id="mini" width="220" height="100"></svg></div>
+<div class="banner" id="banner" role="status" aria-live="polite">Failure simulation: click components to fail or restore them</div>
+<div class="player" id="player"><div class="ph"><b id="phTitle"></b><span id="phStep"></span><button id="phPrev" title="Previous (←)" aria-label="Previous step">◀</button><button id="phPlay" title="Play/pause (Space)" aria-label="Play or pause">❚❚</button><button id="phNext" title="Next (→)" aria-label="Next step">▶</button><button id="phClose" title="Close (Esc)" aria-label="Close journey">✕</button></div><div class="cap" id="phCap" aria-live="polite"></div><div class="bar"><i id="phBar"></i></div></div>
 </div>
-<aside class="panel" id="panel"><div class="inner"></div></aside>
+<aside class="panel" id="panel" aria-label="Details"><div class="inner" aria-live="polite"></div></aside>
 </div>
 <div class="doc" id="doc"><div class="dw">{md_body(md)}</div></div>
 </div>
@@ -563,21 +614,30 @@ def main():
     ap.add_argument("--level", choices=["hla", "lld"])
     ap.add_argument("--title")
     ap.add_argument("--live", action="store_true", help="add auto-reload hook (used by serve.py)")
-    ap.add_argument("--elk", help="path to elk.bundled.js to inline for fully offline pages")
+    ap.add_argument("--elk", help="path to elk.bundled.js to inline (with --mermaid: fully offline pages)")
+    ap.add_argument("--mermaid", help="path to mermaid.min.js to inline (Document tab diagrams offline)")
+    ap.add_argument("--public", action="store_true",
+                    help="shareable version: strips threats, waivers, evidence, auth/encryption and findings")
     args = ap.parse_args()
 
-    data = load(args.model)
-    level = args.level or (data.get("meta") or {}).get("level", "hla")
-    base = load(args.baseline) if args.baseline else None
-    report = validate(data, level)
+    raw = load(args.model)
+    report = validate(raw, args.level or (raw.get("meta") or {}).get("level", "hla"))
+    data = normalize(raw, Report([]))  # lower-cased enums so the viewer and document see clean values
+    level = str(args.level or data["meta"].get("level") or "hla").lower()
+    level = level if level in ("hla", "lld") else "hla"  # the value reaches HTML: never pass anything else through
+    base = normalize(load(args.baseline), Report([])) if args.baseline else None
+    if args.public:
+        data = public_view(data)
+        base = public_view(base) if base else None
+        report = Report([])
     m = Model(data, base)
-    md = build_markdown(m, report, level, Path(args.baseline).name if args.baseline else None)
+    md = build_markdown(m, report, level, Path(args.baseline).name if args.baseline else None, public=args.public)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "ARCHITECTURE.md").write_text(md, encoding="utf-8")
     title = args.title or f"{(data.get('meta') or {}).get('name', 'Architecture')} — Architecture"
-    (out / "architecture.html").write_text(page(m, data, report, level, md, title, args.live, args.elk),
+    (out / "architecture.html").write_text(page(m, data, report, level, md, title, args.live, args.elk, args.mermaid),
                                            encoding="utf-8")
     print(f"Wrote {out / 'ARCHITECTURE.md'} and {out / 'architecture.html'}")
     print(f"Validation: {len(report.errors)} error(s), {len(report.warns)} warning(s)")

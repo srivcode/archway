@@ -62,7 +62,7 @@ would pursue (steal data, move money, take over admin), and check MITRE ATT&CK
 ## 4. Standards to map against
 
 Use the latest edition of each and cite the version in the document:
-- **OWASP ASVS**: choose a level (L1 baseline, L2 for most business apps, L3 for high-value or regulated) and use it as the control checklist for LLD
+- **OWASP ASVS 5.0**: choose a level (L1 baseline, L2 for most business apps, L3 for high-value or regulated) and use it as the control checklist for LLD
 - **OWASP Top 10** (web) and **OWASP API Security Top 10** (BOLA, broken authentication, BOPLA, unrestricted resource consumption, BFLA, …)
 - **OWASP Top 10 for LLM Applications** and OWASP agentic AI threat guidance
 - **NIST SSDF (SP 800-218)** for secure development practices, plus NIST AI RMF for AI risk governance

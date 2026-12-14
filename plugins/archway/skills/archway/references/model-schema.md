@@ -73,6 +73,15 @@ components:
     autonomy: supervised              # assistive | supervised | autonomous
     tools: [refund-tool]              # component ids of kind tool
     model: "claude-sonnet-x via model-gateway"
+    identity: "spiffe://prod/support-agent"   # the agent's own workload identity
+    acts_on_behalf_of: user           # user | service | none (user: token exchange, RFC 8693)
+    scopes: ["orders:read", "refunds:propose"]
+    slo: "task success ≥ 92% on eval set; p95 first token < 1.5 s; ≤ €0.04 per task"
+    # llm-only fields (kind: llm): where data goes and what the provider keeps
+    region: eu-central-1
+    retention: "zero data retention; not used for training (enterprise terms)"
+    # any component in a multi-tenant system:
+    tenancy: "row-level tenant_id + per-tenant index namespace"
     # datastore-only fields:
     encryption_at_rest: "KMS CMK"
     backup: "PITR 7d, daily snapshot 35d"
@@ -94,7 +103,7 @@ flows:
 threats:
   - id: T-01                          # (HLA)
     target: F-01                      # component or flow id
-    category: S                       # STRIDE letter S T R I D E, or LLM01..LLM10, or AGENT-<name>
+    category: S                       # STRIDE letter S T R I D E, LLM01..LLM10, ASI01..ASI10, or AGENT-<name>
     description: "Session token theft via XSS"
     likelihood: medium                # low | medium | high
     impact: high
@@ -141,16 +150,30 @@ scenarios:                            # journeys the live map plays step by step
       - {flow: F-01, note: "Customer opens the shop"}
       - {flow: F-03, note: "Order submitted with an idempotency key"}
 
+transitions:                          # delta mode: how to get from the baseline to this model safely
+  - id: TR-1
+    title: "Strangle the legacy refunds endpoint"
+    steps: ["Route 5% of refunds through refund-tool behind a flag", "Compare outcomes for 2 weeks", "Cut over, keep legacy read-only 30 days"]
+    rollback: "Flag off; legacy path untouched until cut-over"
+    affects: [refund-tool, legacy-refunds]
+
+compliance:                           # optional: map regulations or frameworks to the controls that satisfy them
+  - framework: GDPR
+    requirement: "Art. 32 security of processing"
+    controls: ["T-03 controls", "encryption_at_rest on orders-db"]
+    evidence: ["ADR-004", "TEST-07"]
+
 sdlc:                                 # see references/sdlc.md
   branching: trunk-based, short-lived branches, PR + 1 review
   pipeline: [build, unit, sast, sca, secrets, container-scan, contract, deploy-staging, dast, e2e, deploy-prod-canary]
   release: "canary 5% → 25% → 100%, auto-rollback on SLO burn"
 
-waivers:                              # accepted validator warnings, each with a reason
+waivers:                              # accepted validator warnings: rule, target, reason and owner are required
   - rule: flow-auth
     target: F-09
     reason: "Health-check endpoint, no data, network-restricted to ALB"
     owner: platform-team
+    expires: 2027-06-30               # optional; an expired waiver stops applying and is reported
 ```
 
 ## Component kinds
@@ -169,8 +192,11 @@ waivers:                              # accepted validator warnings, each with a
 | qa-measurable (target + measure) | hla | ERROR |
 | flow-auth: a zone-crossing flow needs auth ≠ none | hla | ERROR (waivable) |
 | flow-encryption: zone-crossing or ≥ confidential needs encryption | hla | ERROR (waivable) |
-| agent-threats: every agent/llm/tool/mcp-server needs an LLM/AGENT threat | hla | ERROR |
-| irreversible-tool-approval: side_effects irreversible needs human_approval | hla | ERROR |
+| agent-threats: every agent/llm/tool/mcp-server needs an LLM, ASI or AGENT threat | hla | ERROR |
+| irreversible-tool-approval: an irreversible tool or mcp-server needs `human_approval: true` | hla | ERROR |
+| unknown-value: enums (kind, layer, status, mode, level, ratings, classification) and threat categories must be known values | all | ERROR |
+| malformed: sections are lists of mappings; references are single ids | all | ERROR |
+| waiver-incomplete / waiver-expired | all | ERROR / WARN |
 | agent-autonomy: an agent declares autonomy and tools | hla | WARN |
 | high-residual-owner: residual high needs owner | hla | ERROR |
 | zone-crossing-threat: each zone-crossing flow is the target of ≥1 threat (directly or via an endpoint) | hla | WARN |
@@ -181,7 +207,7 @@ waivers:                              # accepted validator warnings, each with a
 | lld-sequences: at least one sequence | lld | WARN |
 | threat-controls: every threat has ≥1 control | hla | WARN |
 | scenario steps reference existing flows | all | ERROR |
-| evidence-drift: cited evidence paths must exist (only with `--repo PATH`) | all | ERROR |
+| evidence-drift: cited evidence paths (components and flows) must exist inside the repo (only with `--repo PATH`; `--drift-only` runs just this check) | all | ERROR |
 
 Waivers silence WARNs and waivable ERRORs for the named target, and they are
 listed in the rendered document so reviewers see them.

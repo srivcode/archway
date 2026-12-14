@@ -10,20 +10,27 @@ const NS = "http://www.w3.org/2000/svg";
 const $ = (s, r = document) => r.querySelector(s);
 
 // ---------- palettes ----------
-const LAYER = {agent:"#7c3aed", cloud:"#0891b2", backend:"#2563eb", frontend:"#ea580c", data:"#16a34a", platform:"#64748b", actor:"#0f766e"};
+const dict = o => Object.assign(Object.create(null), o);
+const LAYER = dict({agent:"#7c3aed", cloud:"#0891b2", backend:"#2563eb", frontend:"#ea580c", data:"#16a34a", platform:"#64748b", actor:"#0f766e"});
 const TRUST = ["#dc2626", "#d97706", "#2563eb", "#16a34a"];
-const RISK = {high:"#dc2626", medium:"#d97706", low:"#16a34a", none:"#94a3b8"};
-const CLASSIF = {public:"#94a3b8", internal:"#0891b2", confidential:"#d97706", restricted:"#dc2626"};
-const STATUS = {new:"#16a34a", changed:"#d97706", removed:"#dc2626", existing:"#64748b", unverified:"#94a3b8"};
+const RISK = dict({high:"#dc2626", medium:"#d97706", low:"#16a34a", none:"#94a3b8"});
+const CLASSIF = dict({public:"#94a3b8", internal:"#0891b2", confidential:"#d97706", restricted:"#dc2626"});
+const STATUS = dict({new:"#16a34a", changed:"#d97706", removed:"#dc2626", existing:"#64748b", unverified:"#94a3b8"});
 const OWNER_PAL = ["#2563eb","#7c3aed","#ea580c","#0891b2","#16a34a","#db2777","#ca8a04","#4f46e5","#0d9488","#9333ea"];
-const RANK = {high:3, medium:2, low:1};
+const RANK = dict({high:3, medium:2, low:1});
 
 // ---------- indexes ----------
-const zones = Object.fromEntries((DATA.zones || []).map(z => [z.id, z]));
-const comps = Object.fromEntries((DATA.components || []).map(c => [c.id, c]));
-const actors = Object.fromEntries((DATA.actors || []).map(a => [a.id, {...a, _actor:true, kind:"actor", layer:"actor"}]));
-const nodes = {...actors, ...comps};
-const kids = {};
+// null-prototype maps: ids such as "constructor" or "__proto__" in a model must not hit Object.prototype
+const zones = dict(Object.fromEntries((DATA.zones || []).map(z => [z.id, z])));
+const comps = dict(Object.fromEntries((DATA.components || []).map(c => [c.id, c])));
+const actors = dict(Object.fromEntries((DATA.actors || []).map(a => [a.id, {...a, _actor:true, kind:"actor", layer:"actor"}])));
+// a parent cycle (a -> b -> a) would hide every node in it: break it at the node that closes the loop
+for (const c of Object.values(comps)) {
+  const seen = new Set([c.id]); let p = c.parent;
+  while (p && comps[p]) { if (seen.has(p)) { delete c.parent; break; } seen.add(p); p = comps[p].parent; }
+}
+const nodes = dict({...actors, ...comps});
+const kids = dict({});
 for (const c of DATA.components || []) if (c.parent && comps[c.parent]) (kids[c.parent] ||= []).push(c.id);
 const flows = DATA.flows || [];
 const flowById = Object.fromEntries(flows.map(f => [f.id, f]));
@@ -34,7 +41,8 @@ const issues = [...(DATA.report?.errors || []), ...(DATA.report?.warns || [])];
 const owners = [...new Set(Object.values(nodes).map(n => n.owner).filter(Boolean))];
 const layersPresent = [...new Set(Object.values(comps).map(c => c.layer).filter(Boolean))];
 
-const descendants = id => (kids[id] || []).flatMap(k => [k, ...descendants(k)]);
+const descendants = (id, seen = new Set()) => (kids[id] || []).filter(k => !seen.has(k) && seen.add(k))
+  .flatMap(k => [k, ...descendants(k, seen)]);
 const ancestors = id => { const out = []; let p = comps[id]?.parent; while (p && comps[p] && !out.includes(p)) { out.push(p); p = comps[p].parent; } return out; };
 const threatsOn = (id, deep = true) => threats.filter(t => t.target === id || (deep && descendants(id).includes(t.target)));
 const maxRisk = list => list.reduce((m, t) => (RANK[(t.residual || "").toLowerCase()] || 0) > (RANK[m] || 0) ? (t.residual || "").toLowerCase() : m, "none");
@@ -43,14 +51,17 @@ const crosses = f => zoneOf(f.from) && zoneOf(f.to) && zoneOf(f.from) !== zoneOf
 const weak = v => !v || ["none", "n/a", ""].includes(String(v).trim().toLowerCase());
 
 // ---------- state ----------
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// past these sizes ELK takes seconds and animated particles cost more than they explain
+const BIG = {nodes: 90, edges: 150};
 const state = {
   level: "hla", expanded: new Set(), overlay: "layer", layers: new Set([...layersPresent, "actor"]),
-  delta: "delta", labels: false, animate: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+  delta: "delta", labels: false, animate: !REDUCED,
   sel: null, failMode: false, failed: new Set(), scenario: null, query: "", theme: null,
-  view: {x: 40, y: 40, k: 1}, panel: true,
+  view: {x: 40, y: 40, k: 1}, panel: !matchMedia("(max-width: 700px)").matches,
 };
-const SKEY = "ppa:" + (DATA.meta?.name || "model");
-let restored = false;
+const SKEY = "archway:" + (DATA.meta?.name || "model");
+let restored = false, bigNoticed = false;
 try { const s = JSON.parse(sessionStorage.getItem(SKEY) || "null"); if (s) {
   Object.assign(state, s, {expanded: new Set(s.expanded), layers: new Set(s.layers), failed: new Set(s.failed), scenario: null});
   restored = true;
@@ -156,8 +167,15 @@ function fallbackLayout(g) {
   g.width = x; g.height = H + 40; return g;
 }
 
+const countNodes = g => (g.children || []).reduce((n, c) => n + 1 + countNodes(c), 0);
 async function layout(g) {
-  if (typeof ELK !== "undefined") {
+  const big = countNodes(g) > BIG.nodes || (g.edges || []).length > BIG.edges;
+  if (big && !bigNoticed) {
+    bigNoticed = true; state.animate = false; syncToolbar?.();
+    note(`Large map (${countNodes(g)} boxes, ${(g.edges || []).length} links): motion is off and a fast layout is used. ` +
+         "Hide layers or drill into one area for the full layout.");
+  }
+  if (typeof ELK !== "undefined" && !big) {
     try { return await new ELK().layout(g); } catch (e) { console.warn("ELK failed, using fallback layout", e); }
   }
   return fallbackLayout(g);
@@ -274,6 +292,12 @@ function collect(res) {
 function draw(res, edges) {
   computeImpact();
   vp.innerHTML = "";
+  $("#empty")?.remove();
+  if (!(res.children || []).length) {
+    $(".canvas").append(H("div", {id: "empty", class: "empty", role: "status"},
+      Object.keys(nodes).length ? "Nothing to show with the current filters: turn layers back on, or clear the search."
+        : "This model has no components or actors yet. Add some to the model file and render again."));
+  }
   const gZ = el("g", {}, vp), gC = el("g", {}, vp), gE = el("g", {}, vp), gP = el("g", {}, vp), gN = el("g", {}, vp), gL = el("g", {class: "labels"}, vp);
   svg.classList.toggle("hide-labels", !state.labels);
   const defs = el("defs", {}, vp); const markers = {};
@@ -288,7 +312,8 @@ function draw(res, edges) {
       const z = zones[id.slice(5)] || {}; const c = TRUST[Math.max(0, Math.min(3, z.trust ?? 1))];
       const g = el("g", {class: "zone"}, gZ); place(g, id, n.x, n.y);
       const r = el("rect", {class: "zbox", rx: 14, fill: tint(c, .05), stroke: tint(c, .45), "stroke-dasharray": "6 5"}, g); sizeAnim(r, id, n.width, n.height);
-      const t = el("text", {x: 14, y: 22, fill: c}, g); t.textContent = `${z.name || id.slice(5)} · trust ${z.trust ?? "?"}`; t.style.fill = c;
+      const tl = Math.max(0, Math.min(3, z.trust ?? 1));  // label colour via CSS: darker shades that pass 4.5:1 contrast
+      const t = el("text", {x: 14, y: 22, class: `zt t${tl}`}, g); t.textContent = `${z.name || id.slice(5)} · trust ${z.trust ?? "?"}`;
     } else if (n.children && n.children.length) {
       const c = comps[id]; const col = nodeColor(c);
       const g = el("g", {class: "cmp", "data-id": id}, gC); place(g, id, n.x, n.y);
@@ -317,6 +342,10 @@ function draw(res, edges) {
     const ln = el("path", {class: "ln", d, stroke: col, "marker-end": marker(col)}, g);
     const hit = el("path", {class: "hit", d}, g);
     hit.addEventListener("click", ev => { ev.stopPropagation(); select({type: "edge", key: e.key}); });
+    g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
+    g.setAttribute("aria-label", `Flow ${e.flows.map(f => f.id).join(", ")}: ${nodes[e.from]?.name || e.from} to ${nodes[e.to]?.name || e.to}` +
+      `${async ? ", async" : ""}${inferred ? ", inferred" : ""}`);
+    g.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); select({type: "edge", key: e.key}); } });
     hit.addEventListener("mousemove", ev => tip(ev, `${e.flows.map(f => f.id).join(", ")}  ${nodes[e.from]?.name} → ${nodes[e.to]?.name}`, e.flows.map(f => `${f.protocol || ""} · ${f.sync === false ? "async" : "sync"} · ${f.auth || "no auth"}`)));
     hit.addEventListener("mouseleave", () => tip());
     // labels
@@ -379,7 +408,10 @@ function drawNode(gN, id, n, place) {
   g.addEventListener("dblclick", ev => { ev.stopPropagation(); if (kids[id]) { state.expanded.add(id); relayout(); } });
   g.addEventListener("mousemove", ev => tip(ev, d.name || id, [d._actor ? (d.type || "actor") : `${d.kind || ""} · ${d.layer || ""}`, d.tech], d.responsibility));
   // keyboard access: Tab to a component, Enter/Space to select, + to drill in
-  g.setAttribute("tabindex", "0"); g.setAttribute("role", "button"); g.setAttribute("aria-label", `${d.name || id}, ${d._actor ? "actor" : d.kind || "component"}`);
+  g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
+  g.setAttribute("aria-label", `${d.name || id}, ${d._actor ? "actor" : d.kind || "component"}` +
+    `${kids[id] ? `, ${kids[id].length} parts (press + to open)` : ""}${state.failed.has(id) ? ", failed (simulated)" : ""}`);
+  g.addEventListener("focus", () => { if (!g.matches(":hover")) ensureVisible(id); });
   g.addEventListener("keydown", ev => {
     if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ev.stopPropagation(); g.dispatchEvent(new MouseEvent("click", {bubbles: true})); }
     else if (ev.key === "+" && kids[id]) { state.expanded.add(id); relayout(); }
@@ -446,7 +478,8 @@ function evidenceItem(ev) {
   }
   return H("li", {}, H("code", {}, String(ev)));
 }
-const section = (title, ...c) => c.flat().filter(Boolean).length ? [H("h3", {}, title), ...c] : [];
+// a section with nothing in it (no items, or an empty list element) is left out, heading included
+const section = (title, ...c) => c.flat().filter(x => x && !(x.nodeType === 1 && !x.childNodes.length)).length ? [H("h3", {}, title), ...c] : [];
 
 function threatList(list) {
   const sorted = [...list].sort((a, b) => (RANK[(b.residual || "").toLowerCase()] || 0) - (RANK[(a.residual || "").toLowerCase()] || 0));
@@ -464,12 +497,13 @@ function issueList(id) {
 function renderPanel() {
   computeImpact();
   const p = $("#panel .inner"); p.innerHTML = ""; const s = state.sel;
-  if (state.failed.size) p.append(...failurePanel());
-  if (!s) { p.append(...overviewPanel()); return; }
-  if (s.type === "node") p.append(...nodePanel(s.id));
-  else if (s.type === "edge") { const e = lastGraph?.edges.get(s.key); if (e) p.append(...edgePanel(e)); }
-  else if (s.type === "flow") p.append(...flowPanel(flowById[s.id]));
-  else if (s.type === "adr") p.append(...adrPanel(decisions.find(d => d.id === s.id)));
+  const put = items => p.append(...(items || []).flat().filter(x => x != null && x !== false));  // null sections print "null"
+  if (state.failed.size) put(failurePanel());
+  if (!s) { put(overviewPanel()); return; }
+  if (s.type === "node") put(nodePanel(s.id));
+  else if (s.type === "edge") { const e = lastGraph?.edges.get(s.key); if (e) put(edgePanel(e)); }
+  else if (s.type === "flow") put(flowById[s.id] ? flowPanel(flowById[s.id]) : [H("p", {}, "Not found")]);
+  else if (s.type === "adr") { const d = decisions.find(x => x.id === s.id); put(d ? adrPanel(d) : [H("p", {}, "Not found")]); }
 }
 
 function overviewPanel() {
@@ -478,7 +512,7 @@ function overviewPanel() {
   const qas = [...(DATA.quality_attributes || [])].sort((a, b) => (a.rank || 99) - (b.rank || 99));
   return [
     H("h2", {}, m.name || "Architecture"),
-    H("p", {}, H("small", {class: "muted"}, `${m.mode || ""} · ${m.level || ""} · ${m.status || ""} · v${m.version || "?"}`)),
+    H("p", {}, H("small", {class: "muted"}, [m.mode, m.level, m.status, m.version && `v${m.version}`].filter(Boolean).join(" · "))),
     c.problem ? H("p", {}, c.problem) : null,
     m.source?.url && /^https:\/\//.test(m.source.url) ? H("p", {}, H("small", {}, "Source: "), H("a", {class: "lnk", href: m.source.url, target: "_blank", rel: "noopener noreferrer"}, m.source.url.replace(/^https:\/\//, "")), m.source.ref ? H("small", {}, ` @ ${String(m.source.ref).slice(0, 10)}`) : null) : null,
     m.mode === "as-is" ? H("p", {}, H("small", {}, `As-is map: every component and flow links to its evidence. ${(rep_.errors || []).length + (rep_.warns || []).length} items are left to verify (open a component, or see the Document tab).`)) : null,
@@ -600,11 +634,13 @@ function scenarios() {
 function edgeFor(fid) { const f = flowById[fid]; if (!f) return null; const a = rep(f.from), b = rep(f.to); return edgeObjs.find(o => o.e.from === a && o.e.to === b) || edgeObjs.find(o => o.e.from === b && o.e.to === a) || null; }
 function startScenario(id) {
   const sc = scenarios().find(s => s.id === id); if (!sc || !sc.steps.length) return;
-  state.sel = null; state.scenario = {...sc, i: 0, t0: performance.now(), playing: true};
+  // reduced motion: open the journey paused on step 1; the person steps through it or presses play
+  state.sel = null; state.scenario = {...sc, i: 0, t0: performance.now(), playing: !REDUCED};
   $("#player").classList.add("on"); $("#scSel").value = id; showStep(); renderPanel();
 }
 function showStep() {
-  const sc = state.scenario; if (!sc) return; const st = sc.steps[sc.i], f = flowById[st.flow];
+  const sc = state.scenario; if (!sc) return; const st = sc.steps[sc.i], f = flowById[st?.flow];
+  if (!f) { stopScenario(); return; }
   $("#phTitle").textContent = sc.title; $("#phStep").textContent = `${sc.i + 1} / ${sc.steps.length}`;
   $("#phPlay").textContent = sc.playing ? "❚❚" : "▶";
   $("#phCap").innerHTML = "";
@@ -659,7 +695,8 @@ function setView() { vp.setAttribute("transform", `translate(${state.view.x},${s
 function fitView(all) {
   if (!lastGraph) return; const r = lastGraph.res; const b = svg.getBoundingClientRect();
   const W = r.width || 800, Hh = r.height || 600; let k = Math.min(1.25, Math.max(.15, Math.min((b.width - 40) / W, (b.height - 40) / Hh)));
-  if (!all && k < .68) { k = .68; state.view = {k, x: 20, y: Math.max(20, (b.height - Hh * k) / 2)}; }   // stay readable; the minimap shows the rest
+  // stay readable on wide screens (the minimap shows the rest); on phones fit the whole map, the minimap is hidden
+  if (!all && k < .68 && b.width >= 700) { k = .68; state.view = {k, x: 20, y: Math.max(20, (b.height - Hh * k) / 2)}; }
   else state.view = {k, x: (b.width - W * k) / 2, y: Math.max(20, (b.height - Hh * k) / 2)};
   setView(); save();
 }
@@ -686,6 +723,11 @@ if (mini) {
     const gx = (ev.clientX - rb.left) / s_, gy = (ev.clientY - rb.top) / s_; state.view.x = b.width / 2 - gx * state.view.k; state.view.y = b.height / 2 - gy * state.view.k; setView(); };
   let md = false; mini.addEventListener("pointerdown", ev => { md = true; mini.setPointerCapture(ev.pointerId); go(ev); });
   mini.addEventListener("pointermove", ev => md && go(ev)); mini.addEventListener("pointerup", () => { md = false; save(); });
+}
+function ensureVisible(id) {  // keyboard focus: pan only if the box is off screen
+  const p = prevPos[id]; if (!p) return; const b = svg.getBoundingClientRect(), k = state.view.k;
+  const x = p.x * k + state.view.x, y = p.y * k + state.view.y;
+  if (x < 0 || y < 0 || x + (p.width || 160) * k > b.width || y + (p.height || 60) * k > b.height) centerOn(id);
 }
 function centerOn(id) {
   const p = prevPos[id]; if (!p) return; const b = svg.getBoundingClientRect(); const k = Math.max(state.view.k, .8);
@@ -729,18 +771,21 @@ function renderLegend() {
 }
 
 // ---------- toolbar ----------
+const press = (b, on) => { if (b) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(!!on)); } };
 function syncToolbar() {
-  document.querySelectorAll("#lvl button").forEach(b => b.classList.toggle("on", b.dataset.v === state.level));
-  document.querySelectorAll("#delta button").forEach(b => b.classList.toggle("on", b.dataset.v === state.delta));
-  document.querySelectorAll(".lchip").forEach(c => c.classList.toggle("off", !state.layers.has(c.dataset.l)));
-  $("#ov").value = state.overlay; $("#btnLabels").classList.toggle("on", state.labels); $("#btnAnim").classList.toggle("on", state.animate);
-  $("#btnFail").classList.toggle("on", state.failMode); $("#banner").classList.toggle("on", state.failMode || state.failed.size > 0);
+  document.querySelectorAll("#lvl button").forEach(b => press(b, b.dataset.v === state.level));
+  document.querySelectorAll("#delta button").forEach(b => press(b, b.dataset.v === state.delta));
+  document.querySelectorAll(".lchip").forEach(c => { c.classList.toggle("off", !state.layers.has(c.dataset.l)); c.setAttribute("aria-pressed", String(state.layers.has(c.dataset.l))); });
+  $("#ov").value = state.overlay; press($("#btnLabels"), state.labels); press($("#btnAnim"), state.animate);
+  press($("#btnFail"), state.failMode); press($("#btnPanel"), state.panel);
+  $("#banner").classList.toggle("on", state.failMode || state.failed.size > 0);
   $("#main").classList.toggle("nopanel", !state.panel);
 }
+function note(msg) { const n = $("#note"); if (!n) return; n.textContent = msg; n.classList.add("on"); clearTimeout(note.t); note.t = setTimeout(() => n.classList.remove("on"), 9000); }
 function buildToolbar() {
   const lc = $("#layers");
   for (const l of [...layersPresent, "actor"]) {
-    lc.append(H("span", {class: "lchip", "data-l": l, onclick: () => { state.layers.has(l) ? state.layers.delete(l) : state.layers.add(l); syncToolbar(); relayout(); }}, H("i", {style: `background:${LAYER[l] || "#64748b"}`}), l));
+    lc.append(H("button", {type: "button", class: "lchip", "data-l": l, "aria-label": `${l} layer`, onclick: () => { state.layers.has(l) ? state.layers.delete(l) : state.layers.add(l); syncToolbar(); relayout(); }}, H("i", {style: `background:${LAYER[l] || "#64748b"}`, "aria-hidden": "true"}), l));
   }
   document.querySelectorAll("#lvl button").forEach(b => b.addEventListener("click", () => {
     state.level = b.dataset.v; state.expanded = b.dataset.v === "lld" ? new Set(Object.keys(kids)) : new Set(); syncToolbar(); relayout({fit: true});
@@ -763,7 +808,7 @@ function buildToolbar() {
   $("#phPlay").addEventListener("click", () => { const sc = state.scenario; if (!sc) return; if (!sc.playing && sc.i === sc.steps.length - 1) sc.i = 0; sc.playing = !sc.playing; showStep(); });
   $("#phClose").addEventListener("click", stopScenario);
   document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
-    document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".tabs button").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", String(x === b)); x.tabIndex = x === b ? 0 : -1; });
     const doc = b.dataset.t === "doc"; $("#doc").classList.toggle("on", doc); $("#main").style.display = doc ? "none" : ""; $("#toolbar").style.display = doc ? "none" : "";
     if (doc) renderDocDiagrams();
   }));
@@ -832,5 +877,5 @@ relayout({fit: !restored}).then(() => {
   else if (h.startsWith("adr=")) select({type: "adr", id: h.slice(4)});
   else if (state.sel) { applyHighlight(); renderPanel(); }
 });
-window.__ppa = {state, relayout, select, startScenario, toggleFail, focusNode};
+window.__archway = {state, relayout, select, startScenario, toggleFail, focusNode};
 })();

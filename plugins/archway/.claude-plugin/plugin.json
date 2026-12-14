@@ -1,6 +1,6 @@
 {
   "name": "archway",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "ArchWay: design professional-grade architectures and paved paths from HLA to LLD across agent/LLM, cloud, backend and frontend layers, explore any repository to map its as-is architecture with evidence, with threat modelling, SDLC gates, traceability and an interactive, animated live architecture map.",
   "author": {
     "name": "Harshit Srivastav",

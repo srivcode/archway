@@ -1,7 +1,7 @@
 # Discovery report: spring-petclinic-microservices
 
 Source: https://github.com/spring-petclinic/spring-petclinic-microservices @ `13ada3ceb08d`
-Scanned 248 files in 1.1s. Nothing in the repository was executed.
+Scanned 248 files in 0.1s. Nothing in the repository was executed.
 
 ## Summary
 
