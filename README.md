@@ -6,13 +6,14 @@
 
 An agent skill that designs professional-grade architectures from HLA to LLD
 across agent, cloud, backend and frontend layers, with security and SDLC built in,
-then compiles them into a **live, animated architecture map**.
+explores existing repositories to map what is really there,
+and compiles it all into a **live, animated architecture map**.
 
 [![CI](https://github.com/srivcode/archway/actions/workflows/ci.yml/badge.svg)](https://github.com/srivcode/archway/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-d97757)](#install)
 
-[**Live demo**](https://srivcode.github.io/archway/) · [Install](#install) · [Usage](#usage) · [The live map](#the-live-map) · [How it works](#how-it-works)
+[**Live demo**](https://srivcode.github.io/archway/) · [Install](#install) · [Usage](#usage) · [Map any repository](#map-any-repository) · [The live map](#the-live-map) · [How it works](#how-it-works)
 
 <img src="docs/images/journey.gif" alt="A request journey playing step by step across the live architecture map" width="900">
 
@@ -30,6 +31,7 @@ a model that can be checked:
 - **Four specialist layers.** Agent/LLM (RAG, MCP tools, guardrails, evals), cloud, backend and frontend, each with patterns, decision guides and failure modes.
 - **Security that blocks the design.** Trust zones, auth and encryption on every boundary-crossing flow, STRIDE plus the OWASP LLM Top 10 and agentic threats. A design that crosses a boundary unauthenticated, or lets an agent take an irreversible action without a human, **fails the gate**.
 - **SDLC and traceability.** Requirement → quality attribute → ADR → component → threat → test. Also covers CI/CD security gates and a phased delivery plan.
+- **Map any repository.** Point it at a folder or a GitHub URL and get an as-is map in seconds. Every box and arrow links to the file and line that prove it.
 - **Living architecture.** Live-reload editing, before/after review on every PR, and a CI drift check that fails when the code moves away from the model.
 - **Paved paths.** Turns a design into a reusable golden path: template repo, guardrails, scorecard and adoption plan.
 
@@ -78,13 +80,41 @@ Ask in plain language. ArchWay picks the mode:
 | You say | Mode | You get |
 |---|---|---|
 | *"Design a multi-tenant RAG assistant for a bank on AWS. Start with the HLA."* | greenfield | Questions only where a wrong guess is expensive, then HLA → checkpoint → LLD |
-| *"Document the architecture of this repo."* | as-is | A model where every component cites the files that prove it exists |
+| *"Map out github.com/spring-petclinic/spring-petclinic-microservices."* | as-is | The repo explored with `discover.py`, then verified and enriched: a live map where every element links to its evidence |
 | *"We want to split payments out of the monolith. Show me the impact."* | delta | Before and after models, with a Before / Delta / After switch on the map |
 | *"Create a paved path for Spring Boot services that expose MCP tools."* | paved-path | Reference architecture, template repo tree, guardrails and scorecard |
 | *"Review this design doc."* | review | Findings by severity against a review rubric, backed by a validated model |
 
 Every run delivers `architecture.html` (live map + document), `ARCHITECTURE.md` and the
 `model.yaml` your team keeps editing.
+
+## Map any repository
+
+```bash
+python plugins/archway/skills/archway/scripts/discover.py spring-petclinic/spring-petclinic-microservices --out map/ --render
+#   or a local folder:  discover.py ~/code/my-service --out map/ --render
+```
+
+<img src="docs/images/repo-map.png" alt="As-is map of Spring PetClinic Microservices discovered from GitHub" width="900">
+
+**What it reads:**
+- Build manifests: Maven, Gradle, npm, Python, Go, Cargo, .NET
+- Deployment: docker-compose (including Traefik labels and `env_file`), Kubernetes manifests, Terraform
+- CI workflows
+- API contracts: OpenAPI, AsyncAPI, `.proto`
+- Application config
+- Source code: REST routes, Feign/WebClient targets, `lb://` routes, Kafka/RabbitMQ listeners and producers, LLM SDKs (Anthropic, OpenAI, Gemini, Spring AI, LangChain4j and more), agent frameworks, MCP servers and their tools, and cloud/SaaS SDKs
+
+**What you get:**
+- **`model.yaml`**: an as-is model. Components, LLD packages with their endpoints, in-process dependencies from imports, and flows with protocol, sync/async, and auth and encryption when the config proves them. Every element carries **evidence** (`file#Lline`), which becomes a clickable link to the exact line on GitHub. Flows are tagged high, medium or low confidence, and inferred ones are drawn dotted.
+- **`discovery-report.md`**: what was found and a **verify-before-trusting checklist**. It flags unknown auth on boundary-crossing flows, data stores used but not deployed, state-changing MCP tools, agentic components that need threat analysis, and missing CI security scanners.
+- **The live map**, with every interactive feature below.
+
+It is safe on untrusted code. It only reads files: no builds, installs or scripts run, symlinks aren't followed, and
+README prose never enters the model. Inside Claude, the skill then verifies the checklist against the code, adds
+threats and decisions, and delivers the finished as-is architecture. See [`examples/spring-petclinic-microservices`](examples/spring-petclinic-microservices)
+and [`examples/full-stack-fastapi-template`](examples/full-stack-fastapi-template). Both were generated straight from GitHub
+without hand edits.
 
 ## The live map
 
@@ -170,9 +200,10 @@ plugins/archway/
   skills/archway/
     SKILL.md                           the workflow Claude follows
     references/                        layer playbooks, security, SDLC, paved paths, schema
-    scripts/                           validate_model.py · render.py · serve.py
+    scripts/                           discover.py · validate_model.py · render.py · serve.py
     assets/                            live map viewer (JS/CSS) + example model
 examples/support-copilot/              worked example + v0.3 baseline for the delta demo
+examples/spring-petclinic-microservices/, examples/full-stack-fastapi-template/   as-is maps discovered from GitHub
 templates/model.starter.yaml           start here
 tests/                                 pytest suite
 tools/                                 build_skill.py (release package) · build_site.py (demo site)
@@ -195,7 +226,7 @@ Releases: publish a GitHub release (or push a tag like `v1.0.0`). The release wo
 ## Roadmap
 
 - Exporters: Structurizr DSL, draw.io, PlantUML C4
-- As-is discovery helpers: OpenAPI, Terraform and docker-compose importers
+- Deeper discovery: Helm charts, CDK/Pulumi, GraphQL schemas, gRPC client calls, runtime traces (OpenTelemetry) to confirm inferred flows
 - More examples: event-driven commerce, data platform, multi-region active-active
 - Cost overlay from per-component estimates
 

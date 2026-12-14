@@ -51,6 +51,12 @@ class Report:
         return [i for i in self.items if i["severity"] == "WARN"]
 
 
+def unknown(v):
+    """Missing, or explicitly not known yet ("unknown (verify)", "TODO", "not configured")."""
+    t = str(v or "").strip().lower()
+    return t in ("", "none", "n/a") or t.startswith(("unknown", "todo", "tbd", "not configured", "none (", "none,"))
+
+
 def empty(v):
     return v is None or (isinstance(v, str) and not v.strip()) or (isinstance(v, (list, dict)) and not v)
 
@@ -119,7 +125,8 @@ def validate(model, level, repo=None):
 
     # ---- QAs ----
     if not qas:
-        r.add("ERROR", "qa-measurable", "quality_attributes", "at least one quality attribute is required")
+        r.add("WARN" if mode == "as-is" else "ERROR", "qa-measurable", "quality_attributes",
+              "at least one quality attribute is required" + (" (as-is: add the ones the system must meet)" if mode == "as-is" else ""))
     for q in qas.values():
         if empty(q.get("target")) or empty(q.get("measure")):
             r.add("ERROR", "qa-measurable", q["id"], "quality attribute needs a measurable target and a measure")
@@ -184,12 +191,11 @@ def validate(model, level, repo=None):
         crosses = za and zb and za != zb
         if crosses:
             crossing.add(fid)
-            auth = str(f.get("auth") or "").strip().lower()
-            if auth in ("", "none", "n/a"):
-                r.add("ERROR", "flow-auth", fid, f"crosses {za}→{zb} without authentication")
-        enc = str(f.get("encryption") or "").strip().lower()
-        if (crosses or cls(f.get("data_classification")) >= 2) and enc in ("", "none", "n/a"):
-            r.add("ERROR", "flow-encryption", fid, "zone-crossing or confidential flow needs encryption in transit")
+            if unknown(f.get("auth")):
+                r.add("ERROR", "flow-auth", fid, f"crosses {za}→{zb} without known authentication ({f.get('auth') or 'none'})")
+        if (crosses or cls(f.get("data_classification")) >= 2) and unknown(f.get("encryption")):
+            r.add("ERROR", "flow-encryption", fid, f"zone-crossing or confidential flow needs encryption in transit "
+                                                   f"({f.get('encryption') or 'none'})")
         if empty(f.get("protocol")):
             r.add("WARN", "flow-protocol", fid, "flow has no protocol")
 

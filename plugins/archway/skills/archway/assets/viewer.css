@@ -156,3 +156,6 @@ a.lnk:hover{text-decoration:underline}
 .tb-btn{padding:5px 9px}
 .node:focus{outline:none}.node:focus-visible .shape{stroke-width:3.4;stroke:var(--accent)!important}
 a.lnk:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+.edge.inferred path.ln{stroke-dasharray:2 5;opacity:.8}
+.chip.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+.list li{overflow-wrap:anywhere}

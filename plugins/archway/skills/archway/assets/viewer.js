@@ -312,7 +312,8 @@ function draw(res, edges) {
     const pts = r.sections.flatMap((s, i) => [...(i ? [] : [s.startPoint]), ...(s.bendPoints || []), s.endPoint]);
     const d = rounded(pts); const col = edgeColor(e);
     const async = e.flows.every(f => f.sync === false), removed = e.flows.every(f => f._removed);
-    const g = el("g", {class: `edge fresh ${async ? "async" : ""} ${removed ? "removed" : ""}`, "data-key": e.key}, gE);
+    const inferred = e.flows.every(f => f.confidence === "low");
+    const g = el("g", {class: `edge fresh ${async ? "async" : ""} ${removed ? "removed" : ""} ${inferred ? "inferred" : ""}`, "data-key": e.key}, gE);
     const ln = el("path", {class: "ln", d, stroke: col, "marker-end": marker(col)}, g);
     const hit = el("path", {class: "hit", d}, g);
     hit.addEventListener("click", ev => { ev.stopPropagation(); select({type: "edge", key: e.key}); });
@@ -434,6 +435,17 @@ const link = (txt, fn) => H("a", {class: "lnk", role: "button", tabindex: "0", o
 const nlink = id => link(nodes[id]?.name || id, () => focusNode(id));
 const kv = rows => H("dl", {class: "kv"}, ...rows.filter(r => r[1] != null && r[1] !== "" && !(Array.isArray(r[1]) && !r[1].length)).flatMap(([k, v]) => [H("dt", {}, k), H("dd", {}, ...(Array.isArray(v) ? v.flatMap((x, i) => i ? [", ", x] : [x]) : [v]))]));
 const pill = (txt, cls = "") => H("span", {class: "pill " + cls}, txt);
+// Evidence "path#L12" becomes a link into the source repo when the model records an https source URL.
+function evidenceItem(ev) {
+  const src = DATA.meta?.source || {};
+  const [path, line] = String(ev).split("#");
+  if (typeof src.url === "string" && /^https:\/\/(github\.com|gitlab\.com)\//.test(src.url) && path && !path.includes("..")) {
+    const full = (src.subdir ? src.subdir.replace(/\/$/, "") + "/" : "") + path;
+    const href = `${src.url}/blob/${encodeURIComponent(src.ref || "HEAD")}/${full.split("/").map(encodeURIComponent).join("/")}${line ? "#" + line : ""}`;
+    return H("li", {}, H("a", {class: "lnk", href, target: "_blank", rel: "noopener noreferrer"}, H("code", {}, String(ev))));
+  }
+  return H("li", {}, H("code", {}, String(ev)));
+}
 const section = (title, ...c) => c.flat().filter(Boolean).length ? [H("h3", {}, title), ...c] : [];
 
 function threatList(list) {
@@ -468,6 +480,8 @@ function overviewPanel() {
     H("h2", {}, m.name || "Architecture"),
     H("p", {}, H("small", {class: "muted"}, `${m.mode || ""} · ${m.level || ""} · ${m.status || ""} · v${m.version || "?"}`)),
     c.problem ? H("p", {}, c.problem) : null,
+    m.source?.url && /^https:\/\//.test(m.source.url) ? H("p", {}, H("small", {}, "Source: "), H("a", {class: "lnk", href: m.source.url, target: "_blank", rel: "noopener noreferrer"}, m.source.url.replace(/^https:\/\//, "")), m.source.ref ? H("small", {}, ` @ ${String(m.source.ref).slice(0, 10)}`) : null) : null,
+    m.mode === "as-is" ? H("p", {}, H("small", {}, `As-is map: every component and flow links to its evidence. ${(rep_.errors || []).length + (rep_.warns || []).length} items are left to verify (open a component, or see the Document tab).`)) : null,
     H("div", {class: "statgrid"},
       ...[[Object.keys(comps).length, "components"], [flows.length, "flows"], [decisions.length, "decisions"],
         [byRisk("high"), "high risks"], [byRisk("medium"), "medium risks"], [(rep_.errors || []).length, "gate errors"]]
@@ -509,7 +523,8 @@ function nodePanel(id) {
     ...section(`Threats (${th.length})`, th.length ? threatList(th) : null),
     ...section("Decisions", adrs.length ? H("ul", {class: "list"}, ...adrs.map(d => H("li", {class: "click", onclick: () => select({type: "adr", id: d.id})}, H("b", {}, d.id), " ", d.title))) : null),
     ...section("Verified by", tset.size ? H("ul", {class: "list"}, ...[...tset].map(t => { const x = tests.find(y => y.id === t) || {id: t}; return H("li", {}, H("b", {}, x.id), " ", pill(x.type || ""), x.description || ""); })) : null),
-    ...section("Evidence", (n.evidence || []).length ? H("ul", {class: "list"}, ...(n.evidence || []).map(e => H("li", {}, H("code", {}, e)))) : null),
+    ...section("Evidence", (n.evidence || []).length ? H("ul", {class: "list"}, ...(n.evidence || []).map(evidenceItem)) : null),
+    ...section("Security notes", (n.security_notes || []).length ? H("div", {}, ...n.security_notes.map(x => pill(x))) : null),
     ...section("Validation", issueList(id)),
   ];
 }
@@ -524,7 +539,9 @@ function flowPanel(f) {
     H("h2", {}, `${f.id}: ${nodes[f.from]?.name || f.from} → ${nodes[f.to]?.name || f.to}`),
     f.description ? H("p", {}, f.description) : null,
     kv([["From", nlink(f.from)], ["To", nlink(f.to)], ["Protocol", f.protocol], ["Auth", f.auth || "—"], ["Encryption", f.encryption || "—"], ["Data", f.data_classification],
+      ["Confidence", f.confidence ? `${f.confidence}${f.confidence === "low" ? " (inferred, verify)" : ""}` : null],
       ["Zones", cross ? `${za.name || "?"} (trust ${za.trust ?? "?"}) → ${zb.name || "?"} (trust ${zb.trust ?? "?"})` : (za.name || "same zone")]]),
+    ...section("Evidence", (f.evidence || []).length ? H("ul", {class: "list"}, ...f.evidence.map(evidenceItem)) : null),
     ...section(`Threats (${th.length})`, th.length ? threatList(th) : null),
     ...section("Appears in journeys", scs.length ? H("ul", {class: "list"}, ...scs.map(sc => H("li", {class: "click", onclick: () => startScenario(sc.id)}, "▶ ", sc.title))) : null),
     ...section("Validation", issueList(f.id)),
@@ -707,7 +724,8 @@ function renderLegend() {
     case "delta": rows = Object.entries(STATUS).map(([k, v]) => sw(v, k, k === "removed")); break;
     default: rows = layersPresent.map(l => sw(LAYER[l] || "#64748b", l)).concat([sw(LAYER.actor, "actor")]);
   }
-  lg.innerHTML = ""; lg.append(...rows, H("div", {class: "hint"}, "● sync flow   ■ async flow (dashed) · badge = threats on component"));
+  const inferredNote = flows.some(f => f.confidence === "low") ? " · dotted = inferred, verify" : "";
+  lg.innerHTML = ""; lg.append(...rows, H("div", {class: "hint"}, "● sync flow   ■ async flow (dashed) · badge = threats on component" + inferredNote));
 }
 
 // ---------- toolbar ----------

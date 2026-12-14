@@ -229,6 +229,10 @@ def build_markdown(m, report, level, baseline_name=None):
             [[meta.get("version", ""), meta.get("mode", ""), meta.get("level", level), meta.get("status", ""),
               meta.get("owners", ""), meta.get("date", "")]]))
     w("> Generated from the architecture model by ArchWay. Edit the model, not the diagrams.\n")
+    src = meta.get("source") or {}
+    if src.get("url") or src.get("path"):
+        w(f"**Source:** {src.get('url') or src.get('path')}" + (f" @ `{str(src['ref'])[:12]}`" if src.get("ref") else "")
+          + (f" (subfolder `{src['subdir']}`)" if src.get("subdir") else "") + "\n")
 
     w("## 1. Context\n")
     w(f"**Problem.** {ctx.get('problem', '')}\n")
@@ -486,10 +490,17 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
         elk_tag = f'<script src="{ELK_CDN}" integrity="{ELK_SRI}" crossorigin="anonymous"></script>'
     meta = data.get("meta") or {}
     ok = not report.errors
-    gate = (f'<span class="chip {"ok" if ok else "bad"}">{"✔" if ok else "✖"} {level.upper()} gate · '
-            f'{len(report.errors)} errors · {len(report.warns)} warnings</span>')
+    if meta.get("mode") == "as-is":
+        todo = len(report.errors) + len(report.warns)
+        gate = (f'<span class="chip {"ok" if not todo else "warn"}">🔎 as-is map · '
+                f'{todo} item{"s" if todo != 1 else ""} to verify</span>')
+    else:
+        gate = (f'<span class="chip {"ok" if ok else "bad"}">{"✔" if ok else "✖"} {level.upper()} gate · '
+                f'{len(report.errors)} errors · {len(report.warns)} warnings</span>')
     chips = "".join(f'<span class="chip">{html.escape(str(v))}</span>' for v in
-                    (meta.get("mode"), meta.get("status"), f"v{meta.get('version')}" if meta.get("version") else None) if v)
+                    (meta.get("mode"), meta.get("status"),
+                     (f"v{meta['version']}" if str(meta["version"])[:1].isdigit() else str(meta["version"])) if meta.get("version") else None)
+                    if v)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html.escape(title)}</title>

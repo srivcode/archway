@@ -121,3 +121,34 @@ def test_delta_compare(browser, tmp_path):
     page.wait_for_function(f"document.querySelectorAll('.node').length !== {before}")
     assert page.locator('.node[data-id="model-gateway"]').count() == 0
     assert errors == []
+
+
+def _as_is_page(tmp_path, url):
+    from discover import Discovery, Repo  # noqa: E402
+    fixture = ROOT / "tests" / "fixtures" / "polyglot-shop"
+    d = Discovery(Repo(fixture), "polyglot-shop")
+    d.run()
+    model = d.model({"url": url, "ref": "abc123", "subdir": "tests/fixtures/polyglot-shop"})
+    return render(tmp_path, model)
+
+
+def test_as_is_evidence_links(browser, tmp_path):
+    sys.path.insert(0, str(SKILL / "scripts"))
+    page, errors = open_page(browser, _as_is_page(tmp_path, "https://github.com/srivcode/archway"))
+    assert "as-is map" in page.inner_text("header.top")
+    page.keyboard.press("f")
+    page.click('.node[data-id="api"]')
+    hrefs = page.eval_on_selector_all("#panel a.lnk[href^='https://github.com/']", "els => els.map(e => e.href)")
+    assert any(h.startswith("https://github.com/srivcode/archway/blob/abc123/tests/fixtures/polyglot-shop/") for h in hrefs)
+    assert page.locator(".edge.inferred").count() >= 1
+    assert errors == []
+
+
+def test_hostile_source_url_is_not_linked(browser, tmp_path):
+    sys.path.insert(0, str(SKILL / "scripts"))
+    page, errors = open_page(browser, _as_is_page(tmp_path, "javascript:alert(document.domain)"))
+    page.keyboard.press("f")
+    page.click('.node[data-id="api"]')
+    assert page.locator("#panel a[href^='javascript']").count() == 0
+    assert page.locator("#panel code").count() > 0
+    assert errors == []

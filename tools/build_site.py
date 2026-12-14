@@ -15,6 +15,10 @@ SCRIPTS = ROOT / "plugins" / "archway" / "skills" / "archway" / "scripts"
 DEMOS = [
     ("support-copilot", "Support Copilot: agentic support platform (v0.3 → v0.4 delta)",
      "examples/support-copilot/model.yaml", "examples/support-copilot/baseline-v0.3.yaml"),
+    ("spring-petclinic", "Spring PetClinic Microservices: as-is map discovered from GitHub",
+     "examples/spring-petclinic-microservices/model.yaml", None),
+    ("fastapi-template", "Full Stack FastAPI Template: as-is map discovered from GitHub",
+     "examples/full-stack-fastapi-template/model.yaml", None),
     ("starter", "Starter template: web app, API, database", "templates/model.starter.yaml", None),
 ]
 
