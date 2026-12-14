@@ -10,6 +10,8 @@ tables, ADRs, SDLC, a traceability matrix, and a delta view when --baseline is g
 Diagrams are compiled from the model, so they always match the document.
 """
 import argparse
+import base64
+import hashlib
 import html
 import json
 import re
@@ -489,6 +491,15 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
     else:
         elk_tag = f'<script src="{ELK_CDN}" integrity="{ELK_SRI}" crossorigin="anonymous"></script>'
     meta = data.get("meta") or {}
+    live_js = f'window.__LIVE__={"true" if live else "false"};'
+    inline_scripts = [live_js, js] + ([elk] if elk_path else [])
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x.encode("utf-8")).digest()).decode() + "'"
+                      for x in inline_scripts)
+    # Defence in depth: only our own inline scripts and pinned jsDelivr files may run; no network calls
+    # except the live-reload stream, no forms, no plugins, no <base> tricks.
+    csp = (f"default-src 'none'; script-src {hashes} https://cdn.jsdelivr.net; style-src 'unsafe-inline'; "
+           f"img-src data: blob:; font-src data:; connect-src {chr(39) + 'self' + chr(39) if live else chr(39) + 'none' + chr(39)}; "
+           "base-uri 'none'; form-action 'none'; object-src 'none'")
     ok = not report.errors
     if meta.get("mode") == "as-is":
         todo = len(report.errors) + len(report.warns)
@@ -503,6 +514,8 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
                     if v)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
+<meta name="referrer" content="no-referrer">
 <title>{html.escape(title)}</title>
 <style>{css}</style>
 {elk_tag}
@@ -537,7 +550,7 @@ def page(m, data, report, level, md, title, live=False, elk_path=None):
 </div>
 <div class="tip" id="tip"></div>
 <script type="application/json" id="model-data">{payload}</script>
-<script>window.__LIVE__={"true" if live else "false"};</script>
+<script>{live_js}</script>
 <script>{js}</script>
 </body></html>"""
 

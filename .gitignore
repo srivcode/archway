@@ -9,3 +9,8 @@ node_modules/
 .idea/
 .vscode/
 *-workspace/
+.env
+.env.*
+.venv/
+*.skill
+.ruff_cache/

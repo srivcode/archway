@@ -50,7 +50,7 @@ def open_page(browser, path):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("dialog", lambda d: (errors.append("DIALOG " + d.message), d.dismiss()))
     page.goto(path.as_uri())
-    page.wait_for_function("document.querySelectorAll('.node').length > 0", timeout=15000)
+    page.locator(".node").first.wait_for(timeout=15000)
     return page, errors
 
 
@@ -61,7 +61,7 @@ def test_example_interactions(browser, tmp_path):
     assert page.locator(".node").count() >= 10 and page.locator(".edge").count() >= 10
     page.keyboard.press("f")
     page.click('.node[data-id="agent-runtime"] .xpand')
-    page.wait_for_function("document.querySelector('.node[data-id=\"support-agent\"]')")
+    page.locator('.node[data-id="support-agent"]').wait_for()
     page.click('.node[data-id="refund-propose-tool"]')
     assert "refund_propose" in page.inner_text("#panel")
     page.select_option("#scSel", "J-1")
@@ -69,7 +69,7 @@ def test_example_interactions(browser, tmp_path):
     page.keyboard.press("Escape")
     page.click("#btnFail")
     page.click('.node[data-id="conv-db"]')
-    page.wait_for_function("document.querySelectorAll('.node.degraded').length > 0")
+    page.locator(".node.degraded").first.wait_for()
     for ov in ["security", "risk", "data", "owner", "delta"]:
         page.select_option("#ov", ov)
     page.click('#lvl button[data-v="lld"]')
@@ -118,8 +118,8 @@ def test_delta_compare(browser, tmp_path):
     assert page.is_visible("#deltaWrap")
     before = page.locator(".node").count()
     page.click('#delta button[data-v="before"]')
-    page.wait_for_function(f"document.querySelectorAll('.node').length !== {before}")
-    assert page.locator('.node[data-id="model-gateway"]').count() == 0
+    page.locator('.node[data-id="model-gateway"]').wait_for(state="detached")
+    assert page.locator(".node").count() != before
     assert errors == []
 
 
@@ -152,3 +152,31 @@ def test_hostile_source_url_is_not_linked(browser, tmp_path):
     assert page.locator("#panel a[href^='javascript']").count() == 0
     assert page.locator("#panel code").count() > 0
     assert errors == []
+
+
+def test_cdn_build_integrity_and_csp(browser, tmp_path):
+    """The default (CDN) page: ELK and Mermaid load with SRI under the CSP, and nothing violates the policy.
+    Locally, set ELK_PATH and MERMAID_PATH to serve npm copies at the CDN URLs; CI uses the real CDN."""
+    src = tmp_path / "m.yaml"
+    src.write_text(EXAMPLE.read_text())
+    out = tmp_path / "cdn"
+    subprocess.run([sys.executable, str(SKILL / "scripts" / "render.py"), str(src), "--out", str(out)], check=True,
+                   capture_output=True)
+    page = browser.new_page(viewport={"width": 1400, "height": 850})
+    problems = []
+    page.on("console", lambda m: problems.append(m.text) if "Content Security Policy" in m.text or "integrity" in m.text else None)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    local = {"elkjs@0.12.2/lib/elk.bundled.js": os.environ.get("ELK_PATH"),
+             "mermaid@11.17.2/dist/mermaid.min.js": os.environ.get("MERMAID_PATH")}
+    if all(local.values()):
+        for suffix, path in local.items():
+            page.route(f"https://cdn.jsdelivr.net/npm/{suffix}", lambda route, request, p=path: route.fulfill(
+                path=p, headers={"Access-Control-Allow-Origin": "*", "Content-Type": "application/javascript"}))
+    elif not os.environ.get("REQUIRE_ELK"):
+        pytest.skip("needs the real CDN (CI) or ELK_PATH + MERMAID_PATH")
+    page.goto((out / "architecture.html").as_uri())
+    page.locator(".node").first.wait_for(timeout=20000)  # locator waits don't need eval, which the CSP forbids
+    assert page.evaluate("typeof ELK") == "function"
+    page.click('.tabs button[data-t="doc"]')
+    page.locator("#doc pre.mermaid svg").first.wait_for(timeout=20000)
+    assert problems == []

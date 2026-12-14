@@ -123,8 +123,8 @@ def test_credentials_never_leave_the_repo(tmp_path):
     (repo / "api" / "src").mkdir(parents=True)
     (repo / "docker-compose.yml").write_text(
         "services:\n  api:\n    build: ./api\n    environment:\n"
-        "      DATABASE_URL: postgresql://admin:SuperSecret123@db:5432/app?password=AlsoSecret\n"
-        "      CACHE: redis://:RedisPass9@cache:6379\n"
+        "      DATABASE_URL: postgresql://admin:FAKE-not-a-real-password-1@db:5432/app?password=FAKE-not-a-real-password-2\n"
+        "      CACHE: redis://:FAKE-not-a-real-password-3@cache:6379\n"
         "  db:\n    image: postgres:16\n  cache:\n    image: redis:7\n")
     (repo / "api" / "requirements.txt").write_text("fastapi\n")
     (repo / "api" / "src" / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
@@ -133,7 +133,7 @@ def test_credentials_never_leave_the_repo(tmp_path):
                    check=True, capture_output=True)
     for f in out.iterdir():
         text = f.read_text(errors="ignore")
-        for secret in ("SuperSecret123", "AlsoSecret", "RedisPass9"):
+        for secret in ("FAKE-not-a-real-password-1", "FAKE-not-a-real-password-2", "FAKE-not-a-real-password-3"):
             assert secret not in text, (f.name, secret)
     model = yaml.safe_load((out / "model.yaml").read_text())
     assert any(f["from"] == "api" and f["to"] == "db" for f in model["flows"])  # still mapped, just redacted

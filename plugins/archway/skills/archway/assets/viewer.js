@@ -785,7 +785,14 @@ let docDone = false;
 async function renderDocDiagrams() {
   if (docDone) return; docDone = true;
   try {
-    const m = (await import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")).default;
+    // Single-file build with Subresource Integrity: a tampered CDN file is refused by the browser.
+    if (!window.mermaid) await new Promise((ok, err) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js";
+      s.integrity = "sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2";
+      s.crossOrigin = "anonymous"; s.onload = ok; s.onerror = err; document.head.append(s);
+    });
+    const m = window.mermaid;
     m.initialize({startOnLoad: false, securityLevel: "strict", theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default"});
     await m.run({querySelector: "#doc pre.mermaid"});
   } catch (e) { console.warn("Mermaid unavailable; diagram sources shown as text", e); }

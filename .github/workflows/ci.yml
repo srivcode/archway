@@ -5,14 +5,20 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
@@ -40,11 +46,33 @@ jobs:
   browser:
     name: Live map smoke tests (Chrome)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt playwright
       - name: Viewer tests against the CDN build (checks the ELK integrity hash too)
         run: CHROME_PATH="$(which google-chrome)" REQUIRE_ELK=1 pytest -q tests/test_viewer.py
+
+  version-bump:
+    name: Plugin changes need a version bump
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git diff --quiet "origin/$BASE_REF"...HEAD -- plugins/ && { echo "plugins/ unchanged"; exit 0; }
+          ver() { python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
+          old=$(git show "origin/$BASE_REF:plugins/archway/.claude-plugin/plugin.json" | ver)
+          new=$(ver < plugins/archway/.claude-plugin/plugin.json)
+          [ "$old" != "$new" ] || { echo "::error::plugins/ changed but plugin.json is still $old. Bump it so installed users get the update."; exit 1; }

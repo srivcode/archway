@@ -169,3 +169,10 @@ def test_manifests_agree():
     entry = mp["plugins"][0]
     assert entry["name"] == pj["name"] == "archway"
     assert (ROOT / entry["source"]).is_dir()
+
+
+def test_build_skill_is_reproducible(tmp_path):
+    from build_skill import build
+    a = build(tmp_path / "a").read_bytes()
+    b = build(tmp_path / "b").read_bytes()
+    assert a == b

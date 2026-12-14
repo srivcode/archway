@@ -19,8 +19,11 @@ def build(out: Path) -> Path:
     files = sorted(p for p in SKILL.rglob("*")
                    if p.is_file() and not (set(p.relative_to(SKILL).parts) & SKIP_DIRS) and p.suffix != ".pyc")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in files:
-            z.write(p, Path("archway") / p.relative_to(SKILL))
+        for p in files:  # fixed timestamps and permissions: the same commit always builds the same bytes
+            info = zipfile.ZipInfo(str(Path("archway") / p.relative_to(SKILL)), date_time=(1980, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, p.read_bytes())
     return target
 
 
